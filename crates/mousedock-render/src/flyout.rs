@@ -13,7 +13,10 @@ pub enum FlyoutAction {
     StyleRing,
     StyleCard,
     AnchorLeft,
+    AnchorIconsLeft,
+    AnchorIconsRight,
     AnchorTray,
+    BgOpacity(u8),
     ThemeDusk,
     ThemeMint,
     ThemeCloud,
@@ -38,6 +41,7 @@ pub struct FlyoutRenderOptions {
     pub low_threshold: u8,
     pub taskbar_style: TaskbarStyle,
     pub taskbar_anchor: TaskbarAnchor,
+    pub taskbar_bg_opacity: u8,
     pub hovered: Option<FlyoutAction>,
     pub charge_phase: f32,
 }
@@ -49,9 +53,9 @@ pub fn compute_flyout_size(devices: &[&DeviceInfo], scale: f32) -> (i32, i32) {
     } else {
         shown as f32 * 64.0
     };
-    // 顶部栏 42 + 列表 + 分隔线 10 + 底部三行控制栏 106 + 边距 12
+    // 顶部栏 42 + 列表 + 分隔线 10 + 底部四行控制栏 136 + 边距 12
     let w = 312.0;
-    let h = 42.0 + rows_h + 10.0 + 106.0 + 12.0;
+    let h = 42.0 + rows_h + 10.0 + 136.0 + 12.0;
     ((w * scale).round() as i32, (h * scale).round() as i32)
 }
 
@@ -353,7 +357,7 @@ pub fn render_flyout(
         }
 
         // ── 底部快捷控制栏 ──
-        let div_y = hf - 116.0 * s;
+        let div_y = hf - 146.0 * s;
         c.draw_line(
             pad,
             div_y,
@@ -364,11 +368,11 @@ pub fn render_flyout(
         );
 
         // 第一行：任务栏样式一键切换（现代胶囊 / 环内数字 / 迷你卡片）
-        let row1_y = div_y + 9.0 * s;
+        let row1_y = div_y + 8.0 * s;
         let inner_w = wf - pad * 2.0;
-        let gap = 6.0 * s;
+        let gap = 5.0 * s;
         let chip_w = (inner_w - gap * 2.0) / 3.0;
-        let chip_h = 25.0 * s;
+        let chip_h = 24.0 * s;
         let style_btns = [
             ("现代胶囊", TaskbarStyle::Capsule, FlyoutAction::StyleCapsule),
             ("环内数字", TaskbarStyle::Ring, FlyoutAction::StyleRing),
@@ -385,9 +389,9 @@ pub fn render_flyout(
             } else {
                 card_bg
             };
-            c.fill_round_rect(bx, row1_y, chip_w, chip_h, 7.5 * s, bg);
+            c.fill_round_rect(bx, row1_y, chip_w, chip_h, 7.0 * s, bg);
             if active {
-                c.stroke_round_rect(bx + 0.5, row1_y + 0.5, chip_w - 1.0, chip_h - 1.0, 7.5 * s, 1.2 * s, palette.accent);
+                c.stroke_round_rect(bx + 0.5, row1_y + 0.5, chip_w - 1.0, chip_h - 1.0, 7.0 * s, 1.2 * s, palette.accent);
             }
             c.draw_text(
                 label,
@@ -395,7 +399,7 @@ pub fn render_flyout(
                 row1_y,
                 chip_w,
                 chip_h,
-                11.0 * s,
+                10.8 * s,
                 if active { TextWeight::SemiBold } else { TextWeight::Normal },
                 TextAlign::Center,
                 palette.text_primary,
@@ -409,12 +413,14 @@ pub fn render_flyout(
             });
         }
 
-        // 第二行：任务栏位置一键切换（靠左空位 / 托盘左侧，另支持直接按住胶囊左右拖动）
-        let row_pos_y = row1_y + chip_h + 7.0 * s;
-        let pos_w = (inner_w - gap) * 0.5;
+        // 第二行：4 大预设停靠位置（最左 / 图标左 / 图标右 / 托盘左，另支持按住胶囊任意拖动）
+        let row_pos_y = row1_y + chip_h + 6.0 * s;
+        let pos_w = (inner_w - gap * 3.0) / 4.0;
         let pos_btns = [
-            ("位置：任务栏左侧", TaskbarAnchor::Left, FlyoutAction::AnchorLeft),
-            ("位置：托盘左侧（可拖动）", TaskbarAnchor::Tray, FlyoutAction::AnchorTray),
+            ("最左侧", TaskbarAnchor::Left, FlyoutAction::AnchorLeft),
+            ("图标左", TaskbarAnchor::IconsLeft, FlyoutAction::AnchorIconsLeft),
+            ("图标右", TaskbarAnchor::IconsRight, FlyoutAction::AnchorIconsRight),
+            ("托盘左", TaskbarAnchor::Tray, FlyoutAction::AnchorTray),
         ];
         for (i, (label, anc, act)) in pos_btns.iter().enumerate() {
             let bx = pad + i as f32 * (pos_w + gap);
@@ -427,9 +433,9 @@ pub fn render_flyout(
             } else {
                 card_bg
             };
-            c.fill_round_rect(bx, row_pos_y, pos_w, chip_h, 7.5 * s, bg);
+            c.fill_round_rect(bx, row_pos_y, pos_w, chip_h, 7.0 * s, bg);
             if active {
-                c.stroke_round_rect(bx + 0.5, row_pos_y + 0.5, pos_w - 1.0, chip_h - 1.0, 7.5 * s, 1.2 * s, palette.accent);
+                c.stroke_round_rect(bx + 0.5, row_pos_y + 0.5, pos_w - 1.0, chip_h - 1.0, 7.0 * s, 1.2 * s, palette.accent);
             }
             c.draw_text(
                 label,
@@ -451,8 +457,61 @@ pub fn render_flyout(
             });
         }
 
-        // 第三行：左侧 4 枚主题色圆点 + 右侧「悬浮卡片」与「退出」快捷按钮
-        let row2_y = row_pos_y + chip_h + 9.0 * s;
+        // 第三行：底板透明度 5 档调节（0% / 25% / 50% / 75% / 100%）
+        let row_op_y = row_pos_y + chip_h + 6.0 * s;
+        let lbl_w = 48.0 * s;
+        c.draw_text(
+            "底板透",
+            pad,
+            row_op_y,
+            lbl_w,
+            chip_h,
+            10.5 * s,
+            TextWeight::Medium,
+            TextAlign::Left,
+            palette.text_secondary,
+        );
+        let op_levels = [0u8, 25, 50, 75, 100];
+        let op_w = (inner_w - lbl_w - gap * 4.0) / 5.0;
+        for (i, &pct) in op_levels.iter().enumerate() {
+            let bx = pad + lbl_w + i as f32 * (op_w + gap);
+            let act = FlyoutAction::BgOpacity(pct);
+            let active = (opts.taskbar_bg_opacity as i32 - pct as i32).abs() <= 12;
+            let hov = opts.hovered == Some(act);
+            let bg = if active {
+                palette.accent.with_alpha(if palette.is_light { 42 } else { 56 })
+            } else if hov {
+                card_hover_bg
+            } else {
+                card_bg
+            };
+            c.fill_round_rect(bx, row_op_y, op_w, chip_h, 6.5 * s, bg);
+            if active {
+                c.stroke_round_rect(bx + 0.5, row_op_y + 0.5, op_w - 1.0, chip_h - 1.0, 6.5 * s, 1.1 * s, palette.accent);
+            }
+            let lbl = if pct == 0 { "无".to_string() } else { format!("{pct}%") };
+            c.draw_text(
+                &lbl,
+                bx,
+                row_op_y,
+                op_w,
+                chip_h,
+                10.0 * s,
+                if active { TextWeight::SemiBold } else { TextWeight::Normal },
+                TextAlign::Center,
+                palette.text_primary,
+            );
+            hits.push(FlyoutHitZone {
+                x: bx,
+                y: row_op_y,
+                w: op_w,
+                h: chip_h,
+                action: act,
+            });
+        }
+
+        // 第四行：左侧 4 枚主题色圆点 + 右侧「悬浮卡片」与「退出」快捷按钮
+        let row2_y = row_op_y + chip_h + 8.0 * s;
         let theme_dots = [
             (ThemePalette::DUSK, FlyoutAction::ThemeDusk),
             (ThemePalette::MINT, FlyoutAction::ThemeMint),

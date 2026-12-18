@@ -1,6 +1,6 @@
 use mousedock_core::DeviceKind;
 
-use crate::{compx, f75};
+use crate::{compx, f75, rk};
 
 /// 最终接管设备的读取器标识（与原版 HandledBy 语义一致）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -17,6 +17,7 @@ pub enum HandledBy {
     Finalmouse,
     VgnF1,
     AulaF75,
+    RkKeyboard,
     Compx,
     RealTek,
     StatusFfff,
@@ -38,6 +39,7 @@ impl HandledBy {
             Self::Finalmouse => "Finalmouse",
             Self::VgnF1 => "VgnF1",
             Self::AulaF75 => "AulaF75",
+            Self::RkKeyboard => "RkKeyboard",
             Self::Compx => "Compx",
             Self::RealTek => "RealTek",
             Self::StatusFfff => "StatusFfff",
@@ -60,7 +62,10 @@ pub fn is_known(vid: u16, pid: u16, product: &str) -> bool {
     if vid == 0 || pid == 0 || is_internal_non_peripheral(vid, pid, product) {
         return false;
     }
-    if compx::is_vgn_f1_candidate(vid, pid, product) || f75::is_candidate(vid, pid, product) {
+    if compx::is_vgn_f1_candidate(vid, pid, product)
+        || f75::is_candidate(vid, pid, product)
+        || rk::is_candidate(vid, pid)
+    {
         return true;
     }
     match vid {
@@ -95,6 +100,13 @@ pub fn find(vid: u16, pid: u16, product: &str) -> Option<DeviceRoute> {
             reader: HandledBy::AulaF75,
             kind: DeviceKind::Keyboard,
             transport: Some("2.4G"),
+        });
+    }
+    if rk::is_candidate(vid, pid) {
+        return Some(DeviceRoute {
+            reader: HandledBy::RkKeyboard,
+            kind: DeviceKind::Keyboard,
+            transport: Some(if pid == 0x0233 { "有线" } else { "2.4G" }),
         });
     }
     if vid == 0x391D && pid == 0x2A05 {

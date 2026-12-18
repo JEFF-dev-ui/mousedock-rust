@@ -10,6 +10,7 @@ use mousedock_protocol::logitech::{
 use mousedock_protocol::razer::{self, RazerReply};
 use mousedock_protocol::realtek;
 use mousedock_protocol::receiver33;
+use mousedock_protocol::rk;
 use mousedock_protocol::rog;
 use mousedock_protocol::routes::HandledBy;
 use mousedock_protocol::standard_hid;
@@ -108,6 +109,11 @@ pub fn query_vendor(
     }
     if f75::is_candidate(vid, pid, product) {
         if let Some(out) = query_f75(collections) {
+            return Some(out);
+        }
+    }
+    if rk::is_candidate(vid, pid) {
+        if let Some(out) = query_rk_r98(pid, collections) {
             return Some(out);
         }
     }
@@ -676,6 +682,98 @@ fn query_realtek(vid: u16, collections: &[HidCollection]) -> Option<VendorQueryO
                         handled_by: HandledBy::RealTek,
                         note: "RealTek / MCHOSE Feature".into(),
                         diagnostic: format!("cmd=0x{:02X} stale={}", req[1], reading.stale),
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+fn rk_exchange(handle: &HidHandle, cmd: u8, deadline: Instant) -> Option<Vec<u8>> {
+    let req = rk::build_query(cmd);
+    if !handle.write_timeout(&req, 220) {
+        return None;
+    }
+    for _ in 0..8 {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let reply = handle.read_timeout(rk::REPORT_LEN, 280)?;
+        if reply.len() == rk::REPORT_LEN && reply[0] == rk::REPORT_ID && reply[1] == cmd {
+            return Some(reply);
+        }
+    }
+    None
+}
+
+fn query_rk_r98(pid: u16, collections: &[HidCollection]) -> Option<VendorQueryOutput> {
+    let deadline = Instant::now() + Duration::from_millis(2400);
+    for col in collections {
+        if !rk::is_supported_interface(
+            col.caps.usage_page,
+            col.caps.usage,
+            col.caps.input_len,
+            col.caps.output_len,
+        ) {
+            continue;
+        }
+        let Some(handle) = HidHandle::open_rw_overlapped(&col.path) else {
+            continue;
+        };
+
+        // 1) 查连接状态（接收器离线时直接响应 0，不误报）
+        let mut connected = None;
+        for _ in 0..3 {
+            if Instant::now() >= deadline {
+                break;
+            }
+            if let Some(reply) = rk_exchange(&handle, rk::CMD_CONNECTION, deadline) {
+                if let Some(c) = rk::parse_connection(&reply) {
+                    connected = Some(c);
+                    break;
+                }
+            }
+        }
+        if connected != Some(true) {
+            continue;
+        }
+
+        // 2) 严格校验 RK R98Pro V2 身份（避免共用 258A:01BB PID 误判别家键盘）
+        let mut id_ok = false;
+        for _ in 0..3 {
+            if Instant::now() >= deadline {
+                break;
+            }
+            if let Some(reply) = rk_exchange(&handle, rk::CMD_IDENTITY, deadline) {
+                if rk::is_r98_identity(&reply) {
+                    id_ok = true;
+                    break;
+                }
+            }
+        }
+        if !id_ok {
+            continue;
+        }
+
+        // 3) 读电量与充电状态
+        for _ in 0..3 {
+            if Instant::now() >= deadline {
+                break;
+            }
+            if let Some(reply) = rk_exchange(&handle, rk::CMD_BATTERY, deadline) {
+                if let Some(reading) = rk::parse_battery(&reply) {
+                    return Some(VendorQueryOutput {
+                        reading: Some(reading),
+                        device_name: Some("RK R98Pro V2".into()),
+                        kind_override: Some(DeviceKind::Keyboard),
+                        transport_override: Some(if pid == 0x0233 { "有线" } else { "2.4G" }),
+                        handled_by: HandledBy::RkKeyboard,
+                        note: "RK 官方协议电量".into(),
+                        diagnostic: format!(
+                            "identity=0A0000000046 level={} charging={}",
+                            reading.level, reading.charging
+                        ),
                     });
                 }
             }

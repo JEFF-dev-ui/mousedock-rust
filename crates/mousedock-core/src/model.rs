@@ -105,15 +105,19 @@ impl TaskbarStyle {
     }
 }
 
-/// 任务栏电量胶囊停靠位置模式。
+/// 任务栏电量胶囊停靠位置模式（全区域覆盖 + 自由拖动）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum TaskbarAnchor {
-    /// 停靠在任务栏最左侧空位（Win11 居中任务栏黄金空位，不遮挡应用图标）。
+    /// 停靠在任务栏最左侧空位（Win11 居中任务栏左侧空白区）。
     Left,
+    /// 紧靠任务栏应用图标组左侧。
+    IconsLeft,
+    /// 紧靠任务栏应用图标组右侧。
+    IconsRight,
     /// 停靠在系统托盘左侧。
     Tray,
-    /// 自由拖动定位（记住用户拖拽后的自定义水平位置）。
+    /// 自由拖动定位（记住用户按住拖拽后的自定义水平坐标）。
     Custom,
 }
 
@@ -121,6 +125,8 @@ impl TaskbarAnchor {
     pub fn from_setting(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "left" => Self::Left,
+            "icons_left" | "iconsleft" => Self::IconsLeft,
+            "icons_right" | "iconsright" => Self::IconsRight,
             "custom" => Self::Custom,
             _ => Self::Tray,
         }
@@ -129,6 +135,8 @@ impl TaskbarAnchor {
     pub fn as_setting(self) -> &'static str {
         match self {
             Self::Left => "left",
+            Self::IconsLeft => "icons_left",
+            Self::IconsRight => "icons_right",
             Self::Tray => "tray",
             Self::Custom => "custom",
         }

@@ -82,7 +82,15 @@ const CMD_STYLE_RING: usize = 2051;
 const CMD_STYLE_CARD: usize = 2052;
 
 const CMD_ANCHOR_LEFT: usize = 2061;
-const CMD_ANCHOR_TRAY: usize = 2062;
+const CMD_ANCHOR_ICONS_LEFT: usize = 2062;
+const CMD_ANCHOR_ICONS_RIGHT: usize = 2063;
+const CMD_ANCHOR_TRAY: usize = 2064;
+
+const CMD_BG_OPACITY_0: usize = 2070;
+const CMD_BG_OPACITY_25: usize = 2071;
+const CMD_BG_OPACITY_50: usize = 2072;
+const CMD_BG_OPACITY_75: usize = 2073;
+const CMD_BG_OPACITY_100: usize = 2074;
 
 const CMD_THEME_DUSK: usize = 2101;
 const CMD_THEME_MINT: usize = 2102;
@@ -762,6 +770,7 @@ impl AppState {
             low_threshold: self.settings.low_battery_warn,
             scale,
             taskbar_style: self.settings.resolved_taskbar_style(),
+            taskbar_bg_opacity: self.settings.taskbar_bg_opacity,
             taskbar_anim: TaskbarAnimState {
                 hover_t: self.anim_hover_t,
                 press_t: self.anim_press_t,
@@ -1046,14 +1055,32 @@ impl AppState {
             let tb_anchor = self.settings.resolved_taskbar_anchor();
             add_item(
                 CMD_ANCHOR_LEFT,
-                "任务栏位置：左侧空位（推荐）",
+                "任务栏位置：最左侧空位",
                 tb_anchor == TaskbarAnchor::Left,
             );
             add_item(
+                CMD_ANCHOR_ICONS_LEFT,
+                "任务栏位置：应用图标左侧",
+                tb_anchor == TaskbarAnchor::IconsLeft,
+            );
+            add_item(
+                CMD_ANCHOR_ICONS_RIGHT,
+                "任务栏位置：应用图标右侧",
+                tb_anchor == TaskbarAnchor::IconsRight,
+            );
+            add_item(
                 CMD_ANCHOR_TRAY,
-                "任务栏位置：托盘左侧（按住胶囊可自由拖动）",
+                "任务栏位置：系统托盘左侧（按住胶囊可自由拖动）",
                 tb_anchor == TaskbarAnchor::Tray,
             );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+
+            let op = self.settings.taskbar_bg_opacity;
+            add_item(CMD_BG_OPACITY_0, "底板透明度：0%（无底板融入）", op <= 12);
+            add_item(CMD_BG_OPACITY_25, "底板透明度：25%", (op as i32 - 25).abs() <= 12);
+            add_item(CMD_BG_OPACITY_50, "底板透明度：50%", (op as i32 - 50).abs() <= 12);
+            add_item(CMD_BG_OPACITY_75, "底板透明度：75%（默认）", (op as i32 - 75).abs() <= 12);
+            add_item(CMD_BG_OPACITY_100, "底板透明度：100%（实心）", op >= 88);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 
             let pal = self.palette();
@@ -1176,7 +1203,14 @@ impl AppState {
             FLY_ACT_STYLE_RING => self.handle_command(self_ptr, CMD_STYLE_RING),
             FLY_ACT_STYLE_CARD => self.handle_command(self_ptr, CMD_STYLE_CARD),
             FLY_ACT_ANCHOR_LEFT => self.handle_command(self_ptr, CMD_ANCHOR_LEFT),
+            FLY_ACT_ANCHOR_ICONS_LEFT => self.handle_command(self_ptr, CMD_ANCHOR_ICONS_LEFT),
+            FLY_ACT_ANCHOR_ICONS_RIGHT => self.handle_command(self_ptr, CMD_ANCHOR_ICONS_RIGHT),
             FLY_ACT_ANCHOR_TRAY => self.handle_command(self_ptr, CMD_ANCHOR_TRAY),
+            c if (FLY_ACT_BG_OPACITY_BASE..=FLY_ACT_BG_OPACITY_BASE + 100).contains(&c) => {
+                self.settings.taskbar_bg_opacity = (c - FLY_ACT_BG_OPACITY_BASE) as u8;
+                self.save_settings();
+                self.redraw_surface(self_ptr);
+            }
             FLY_ACT_THEME_DUSK => self.handle_command(self_ptr, CMD_THEME_DUSK),
             FLY_ACT_THEME_MINT => self.handle_command(self_ptr, CMD_THEME_MINT),
             FLY_ACT_THEME_CLOUD => self.handle_command(self_ptr, CMD_THEME_CLOUD),
@@ -1199,7 +1233,14 @@ impl AppState {
             ACT_TB_RING => self.handle_command(self_ptr, CMD_STYLE_RING),
             ACT_TB_CARD => self.handle_command(self_ptr, CMD_STYLE_CARD),
             ACT_TB_ANCHOR_LEFT => self.handle_command(self_ptr, CMD_ANCHOR_LEFT),
+            ACT_TB_ANCHOR_ICONS_LEFT => self.handle_command(self_ptr, CMD_ANCHOR_ICONS_LEFT),
+            ACT_TB_ANCHOR_ICONS_RIGHT => self.handle_command(self_ptr, CMD_ANCHOR_ICONS_RIGHT),
             ACT_TB_ANCHOR_TRAY => self.handle_command(self_ptr, CMD_ANCHOR_TRAY),
+            ACT_TB_BG_OPACITY => {
+                self.settings.taskbar_bg_opacity = (param.clamp(0, 100)) as u8;
+                self.save_settings();
+                self.redraw_surface(self_ptr);
+            }
             ACT_TOGGLE_CONT_RING => {
                 self.settings.continuous_battery_ring = !self.settings.continuous_battery_ring;
                 self.save_settings();
@@ -1343,10 +1384,36 @@ impl AppState {
                 self.save_settings();
                 self.redraw_surface(self_ptr);
             }
+            CMD_ANCHOR_ICONS_LEFT => {
+                self.settings.set_taskbar_anchor(TaskbarAnchor::IconsLeft);
+                self.settings.taskbar_custom_x = None;
+                self.settings.taskbar_icon_offset = 0.0;
+                self.save_settings();
+                self.redraw_surface(self_ptr);
+            }
+            CMD_ANCHOR_ICONS_RIGHT => {
+                self.settings.set_taskbar_anchor(TaskbarAnchor::IconsRight);
+                self.settings.taskbar_custom_x = None;
+                self.settings.taskbar_icon_offset = 0.0;
+                self.save_settings();
+                self.redraw_surface(self_ptr);
+            }
             CMD_ANCHOR_TRAY => {
                 self.settings.set_taskbar_anchor(TaskbarAnchor::Tray);
                 self.settings.taskbar_custom_x = None;
                 self.settings.taskbar_icon_offset = 0.0;
+                self.save_settings();
+                self.redraw_surface(self_ptr);
+            }
+            CMD_BG_OPACITY_0 | CMD_BG_OPACITY_25 | CMD_BG_OPACITY_50 | CMD_BG_OPACITY_75
+            | CMD_BG_OPACITY_100 => {
+                self.settings.taskbar_bg_opacity = match cmd {
+                    CMD_BG_OPACITY_0 => 0,
+                    CMD_BG_OPACITY_25 => 25,
+                    CMD_BG_OPACITY_50 => 50,
+                    CMD_BG_OPACITY_75 => 75,
+                    _ => 100,
+                };
                 self.save_settings();
                 self.redraw_surface(self_ptr);
             }

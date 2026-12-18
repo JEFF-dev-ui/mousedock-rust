@@ -1,10 +1,21 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use mousedock_core::TaskbarAnchor;
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, VARIANT};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_MULTITHREADED,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation8, IUIAutomation, TreeScope_Descendants, UIA_ButtonControlTypeId,
+    UIA_ControlTypePropertyId,
+};
 use windows::Win32::UI::Shell::{
     SHAppBarMessage, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETTASKBARPOS, APPBARDATA,
 };
@@ -32,7 +43,260 @@ pub struct TaskbarGeometry {
     pub hwnd: HWND,
     pub bar_rect: RECT,
     pub tray_rect: Option<RECT>,
+    pub icons_rect: Option<RECT>,
     pub edge: TaskbarEdge,
+}
+
+#[derive(Clone, Copy)]
+struct IconsCache {
+    bar_hwnd: isize,
+    bar_rect: RECT,
+    icons_rect: Option<RECT>,
+    updated_at: Instant,
+}
+
+static ICONS_CACHE: OnceLock<Mutex<Option<IconsCache>>> = OnceLock::new();
+static ICONS_QUERY_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// 纯 Win32 读取任务栏应用图标组估算边界（`Start` + `ReBarWindow32`）：
+/// 当安全软件（如 360）拦截未签名进程的 UIA 跨进程枚举时，仍可通过纯 Win32 `FindWindowExW` + `GetWindowRect`
+/// 精确推导出 Win11 居中/左对齐任务栏的应用图标组左右区间，不压挡开始按钮与最右侧应用图标。
+unsafe fn estimate_taskbar_icons_rect_win32(
+    bar_hwnd: HWND,
+    bar_rect: RECT,
+    tray_rect: Option<RECT>,
+) -> Option<RECT> {
+    let start_cls = wide("Start");
+    let rebar_cls = wide("ReBarWindow32");
+    let start_rect = FindWindowExW(bar_hwnd, HWND::default(), PCWSTR(start_cls.as_ptr()), None)
+        .ok()
+        .and_then(|h| {
+            let mut r = RECT::default();
+            GetWindowRect(h, &mut r).ok().map(|()| r)
+        })
+        .filter(|r| r.right > r.left);
+    let rebar_rect = FindWindowExW(bar_hwnd, HWND::default(), PCWSTR(rebar_cls.as_ptr()), None)
+        .ok()
+        .and_then(|h| {
+            let mut r = RECT::default();
+            GetWindowRect(h, &mut r).ok().map(|()| r)
+        })
+        .filter(|r| r.right > r.left);
+
+    let bar_mid = bar_rect.left + (bar_rect.right - bar_rect.left) / 2;
+    let tray_left = tray_rect.map(|r| r.left).unwrap_or(bar_rect.right - 160);
+
+    if let Some(sr) = start_rect {
+        if sr.left > bar_rect.left + 80 {
+            // Win11 居中任务栏：图标组关于屏幕中心对称，Start 窗口略内缩约 28px，对称补齐右侧边距
+            let left = (sr.left - 28).max(bar_rect.left + 8);
+            let sym_right = bar_mid + (bar_mid - sr.left) + 32;
+            let right = rebar_rect
+                .map(|rr| sym_right.max(rr.right))
+                .unwrap_or(sym_right)
+                .min(tray_left - 8);
+            if right > left {
+                return Some(RECT {
+                    left,
+                    top: bar_rect.top,
+                    right,
+                    bottom: bar_rect.bottom,
+                });
+            }
+        } else if let Some(rr) = rebar_rect {
+            // 左对齐任务栏
+            return Some(RECT {
+                left: sr.left.max(bar_rect.left),
+                top: bar_rect.top,
+                right: rr.right.min(tray_left - 8),
+                bottom: bar_rect.bottom,
+            });
+        }
+    }
+    None
+}
+
+fn get_cached_or_refresh_icons(bar_hwnd: HWND, bar_rect: RECT, tray_rect: Option<RECT>) -> Option<RECT> {
+    let lock = ICONS_CACHE.get_or_init(|| Mutex::new(None));
+    let mut cached_rect = None;
+    let mut need_refresh = true;
+    if let Ok(guard) = lock.lock() {
+        if let Some(c) = *guard {
+            if c.bar_hwnd == bar_hwnd.0 as isize && c.bar_rect == bar_rect {
+                cached_rect = c.icons_rect;
+                if c.updated_at.elapsed() < Duration::from_secs(2) {
+                    need_refresh = false;
+                }
+            }
+        }
+    }
+
+    if need_refresh && !ICONS_QUERY_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        let hwnd_raw = bar_hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let detected = unsafe {
+                let h = HWND(hwnd_raw as *mut _);
+                read_taskbar_icons_rect_uia(h, bar_rect, tray_rect)
+                    .or_else(|| estimate_taskbar_icons_rect_win32(h, bar_rect, tray_rect))
+            };
+            let lock = ICONS_CACHE.get_or_init(|| Mutex::new(None));
+            if let Ok(mut guard) = lock.lock() {
+                *guard = Some(IconsCache {
+                    bar_hwnd: hwnd_raw,
+                    bar_rect,
+                    icons_rect: detected,
+                    updated_at: Instant::now(),
+                });
+            }
+            ICONS_QUERY_IN_FLIGHT.store(false, Ordering::SeqCst);
+        });
+    }
+
+    cached_rect.or_else(|| unsafe { estimate_taskbar_icons_rect_win32(bar_hwnd, bar_rect, tray_rect) })
+}
+
+/// 在后台线程通过系统内置 UI Automation 读取 Win11 任务栏应用图标组真实左右边界，
+/// 绝不阻塞 UI 线程，支持 `IconsLeft`（图标左侧）与 `IconsRight`（图标右侧）精准停靠。
+unsafe fn read_taskbar_icons_rect_uia(
+    bar_hwnd: HWND,
+    bar_rect: RECT,
+    tray_rect: Option<RECT>,
+) -> Option<RECT> {
+    let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+    let need_uninit = hr.is_ok();
+    let result = (|| -> Option<RECT> {
+        let uia: IUIAutomation =
+            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        let root = uia.ElementFromHandle(bar_hwnd).ok()?;
+        let var = VARIANT::from(UIA_ButtonControlTypeId.0 as i32);
+        let cond = uia
+            .CreatePropertyCondition(UIA_ControlTypePropertyId, &var)
+            .ok()?;
+        let arr = root.FindAll(TreeScope_Descendants, &cond).ok()?;
+        let len = arr.Length().ok()?;
+
+        let bar_w = (bar_rect.right - bar_rect.left).max(1);
+        let tray_left = tray_rect.map(|r| r.left).unwrap_or(bar_rect.right - 140);
+        // Win11 左下角小组件（天气/新闻）通常位于 bar.left + 0..160，当任务栏居中时需排除它
+        let mut left = i32::MAX;
+        let mut right = i32::MIN;
+        let mut count = 0u32;
+
+        for i in 0..len {
+            let Ok(el) = arr.GetElement(i) else { continue };
+            if el.CurrentIsOffscreen().ok().map(|b| b.as_bool()).unwrap_or(false) {
+                continue;
+            }
+            let Ok(r) = el.CurrentBoundingRectangle() else { continue };
+            let w = r.right - r.left;
+            let h = r.bottom - r.top;
+            if w <= 0 || h <= 0 || w > bar_w / 2 {
+                continue;
+            }
+            // 排除右侧系统托盘区按钮
+            if r.left >= tray_left - 4 {
+                continue;
+            }
+            // 仅保留落在任务栏纵向范围内的按钮
+            if r.bottom <= bar_rect.top || r.top >= bar_rect.bottom {
+                continue;
+            }
+            // 判断是否是应用/开始/搜索按钮（排除左上角天气小组件入口）
+            let aid = el
+                .CurrentAutomationId()
+                .ok()
+                .map(|b| b.to_string())
+                .unwrap_or_default();
+            let cls = el
+                .CurrentClassName()
+                .ok()
+                .map(|b| b.to_string())
+                .unwrap_or_default();
+            if aid.contains("WidgetsButton")
+                || aid.contains("SystemTray")
+                || aid.contains("NotifyItem")
+                || cls.starts_with("SystemTray.")
+            {
+                continue;
+            }
+            let is_core_icon = aid.starts_with("Appid:")
+                || matches!(
+                    aid.as_str(),
+                    "StartButton" | "SearchButton" | "TaskViewButton" | "ChatButton"
+                )
+                || cls.contains("TaskListButton")
+                || cls.contains("ToggleButton");
+            if !is_core_icon {
+                continue;
+            }
+
+            if r.left < left {
+                left = r.left;
+            }
+            if r.right > right {
+                right = r.right;
+            }
+            count += 1;
+        }
+
+        if count > 0 && left < right {
+            Some(RECT {
+                left,
+                top: bar_rect.top,
+                right,
+                bottom: bar_rect.bottom,
+            })
+        } else {
+            None
+        }
+    })();
+
+    if need_uninit {
+        CoUninitialize();
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_all_five_taskbar_anchors_without_overlapping_icons_or_tray() {
+        let geo = TaskbarGeometry {
+            hwnd: HWND::default(),
+            bar_rect: RECT {
+                left: 0,
+                top: 1380,
+                right: 2560,
+                bottom: 1440,
+            },
+            tray_rect: Some(RECT {
+                left: 2040,
+                top: 1380,
+                right: 2560,
+                bottom: 1440,
+            }),
+            icons_rect: Some(RECT {
+                left: 840,
+                top: 1380,
+                right: 1720,
+                bottom: 1440,
+            }),
+            edge: TaskbarEdge::Bottom,
+        };
+        let (lx, _) = compute_capsule_position(&geo, 180, 45, TaskbarAnchor::Left, None, 0);
+        let (ilx, _) = compute_capsule_position(&geo, 180, 45, TaskbarAnchor::IconsLeft, None, 0);
+        let (irx, _) = compute_capsule_position(&geo, 180, 45, TaskbarAnchor::IconsRight, None, 0);
+        let (tx, _) = compute_capsule_position(&geo, 180, 45, TaskbarAnchor::Tray, None, 0);
+        let (cx, _) = compute_capsule_position(&geo, 180, 45, TaskbarAnchor::Custom, Some(420), 0);
+
+        assert_eq!(lx, 12);
+        assert_eq!(ilx + 180, 840 - 8);
+        assert_eq!(irx, 1720 + 8);
+        assert_eq!(tx + 180, 2040 - 8);
+        assert_eq!(cx, 420);
+    }
 }
 
 /// 轻量纯 Win32 查询主任务栏与系统通知区位置（零阻塞风险）。
@@ -81,10 +345,13 @@ pub fn query_taskbar() -> Option<TaskbarGeometry> {
                 GetWindowRect(tray_hwnd, &mut r).ok().map(|()| r)
             });
 
+        let icons_rect = get_cached_or_refresh_icons(hwnd, bar_rect, tray_rect);
+
         Some(TaskbarGeometry {
             hwnd,
             bar_rect,
             tray_rect,
+            icons_rect,
             edge,
         })
     }
@@ -102,9 +369,11 @@ pub fn clamp_capsule_x(geo: &TaskbarGeometry, width: i32, desired_x: i32) -> i32
     desired_x.clamp(min_x, max_x)
 }
 
-/// 计算任务栏电量条的屏幕坐标：
-/// - `Left`：停靠在任务栏最左侧空位（Win11 居中任务栏最佳黄金空位，参考 Octans 布局）；
-/// - `Tray`：紧贴系统通知区外侧；
+/// 计算任务栏电量条的屏幕坐标（支持全部 5 种停靠模式）：
+/// - `Left`：停靠任务栏最左侧空位；
+/// - `IconsLeft`：紧贴应用图标组左侧；
+/// - `IconsRight`：紧贴应用图标组右侧；
+/// - `Tray`：紧贴系统托盘左侧；
 /// - `Custom`：使用用户按住拖拽保存的自定义 X 坐标（自动限位不越界、不遮托盘）。
 pub fn compute_capsule_position(
     geo: &TaskbarGeometry,
@@ -119,8 +388,23 @@ pub fn compute_capsule_position(
     match geo.edge {
         TaskbarEdge::Bottom | TaskbarEdge::Top => {
             let y = bar.top + ((bar.bottom - bar.top) - height) / 2;
+            let bar_mid = bar.left + (bar.right - bar.left) / 2;
             let raw_x = match anchor {
                 TaskbarAnchor::Left => bar.left + 12 + extra_offset,
+                TaskbarAnchor::IconsLeft => {
+                    if let Some(icons) = geo.icons_rect {
+                        icons.left - width - gap
+                    } else {
+                        bar_mid - 260 - width - gap
+                    }
+                }
+                TaskbarAnchor::IconsRight => {
+                    if let Some(icons) = geo.icons_rect {
+                        icons.right + gap
+                    } else {
+                        bar_mid + 260 + gap
+                    }
+                }
                 TaskbarAnchor::Custom => custom_x.unwrap_or(bar.left + 12),
                 TaskbarAnchor::Tray => {
                     let anchor_right = geo.tray_rect.map(|r| r.left).unwrap_or(bar.right - 160);

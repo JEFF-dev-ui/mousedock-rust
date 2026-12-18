@@ -23,6 +23,7 @@ pub struct SurfaceRenderOptions {
     pub low_threshold: u8,
     pub scale: f32,
     pub taskbar_style: TaskbarStyle,
+    pub taskbar_bg_opacity: u8,
     pub taskbar_anim: TaskbarAnimState,
     pub continuous_ring: bool,
     pub taskbar_light_theme: bool,
@@ -201,6 +202,10 @@ fn render_taskbar(
     let anim = opts.taskbar_anim;
     let hover_t = anim.hover_t.clamp(0.0, 1.0);
     let press_t = anim.press_t.clamp(0.0, 1.0);
+    let bg_factor = (opts.taskbar_bg_opacity.min(100) as f32) / 100.0;
+    let scale_bg = |c: Color, f: f32| -> Color {
+        c.with_alpha((c.a as f32 * f.clamp(0.0, 1.0)).round() as u8)
+    };
 
     renderer.render_to_dib(w, h, |c| {
         let wf = w as f32;
@@ -226,26 +231,33 @@ fn render_taskbar(
                 let ch = (hf - pad * 2.0).max(1.0);
                 let radius = (10.0 * s - inset * 0.5).max(4.0);
 
-                let (bg_n, bg_h, bd_n, bd_h, sep_color, slot_hl_color) =
+                let (bg_n_raw, bg_h_raw, bd_n_raw, bd_h_raw, sep_color, slot_hl_color) =
                     if opts.taskbar_light_theme {
                         (
-                            Color::rgba(255, 255, 255, 192),
-                            Color::rgba(255, 255, 255, 240),
-                            Color::rgba(15, 23, 42, 32),
-                            Color::rgba(15, 23, 42, 68),
+                            Color::rgba(255, 255, 255, 235),
+                            Color::rgba(255, 255, 255, 250),
+                            Color::rgba(15, 23, 42, 42),
+                            Color::rgba(15, 23, 42, 74),
                             Color::rgba(15, 23, 42, 26),
                             Color::rgba(15, 23, 42, 16),
                         )
                     } else {
                         (
-                            Color::rgba(28, 32, 40, 182),
-                            Color::rgba(46, 52, 66, 228),
-                            Color::rgba(255, 255, 255, 40),
-                            Color::rgba(255, 255, 255, 86),
+                            Color::rgba(28, 32, 40, 232),
+                            Color::rgba(46, 52, 66, 246),
+                            Color::rgba(255, 255, 255, 52),
+                            Color::rgba(255, 255, 255, 92),
                             Color::rgba(255, 255, 255, 30),
                             Color::rgba(255, 255, 255, 24),
                         )
                     };
+
+                // 底板透明度可从 0%（全透明融入）到 100%（实心胶囊）自由调节；
+                // 0% 透明时常态隐藏底板与边框，悬停时仍温柔浮现柔和底框，且外层 hit_guard 保证永不点穿。
+                let bg_n = scale_bg(bg_n_raw, bg_factor);
+                let bg_h = scale_bg(bg_h_raw, (bg_factor + 0.22).min(1.0));
+                let bd_n = scale_bg(bd_n_raw, bg_factor);
+                let bd_h = scale_bg(bd_h_raw, (bg_factor + 0.35).min(1.0));
 
                 let bg = lerp_color(bg_n, bg_h, hover_t);
                 let mut border = lerp_color(bd_n, bd_h, hover_t);
@@ -253,16 +265,20 @@ fn render_taskbar(
                     border = lerp_color(border, palette.accent.with_alpha(190), press_t * 0.7);
                 }
 
-                c.fill_round_rect(cx0, cy0, cw, ch, radius, bg);
-                c.stroke_round_rect(
-                    cx0 + 0.5,
-                    cy0 + 0.5,
-                    cw - 1.0,
-                    ch - 1.0,
-                    radius,
-                    1.0 * s,
-                    border,
-                );
+                if bg.a > 0 {
+                    c.fill_round_rect(cx0, cy0, cw, ch, radius, bg);
+                }
+                if border.a > 0 {
+                    c.stroke_round_rect(
+                        cx0 + 0.5,
+                        cy0 + 0.5,
+                        cw - 1.0,
+                        ch - 1.0,
+                        radius,
+                        1.0 * s,
+                        border,
+                    );
+                }
 
                 let inner_left = cx0 + 7.0 * s;
                 let item_w = 59.0 * s;
@@ -386,23 +402,31 @@ fn render_taskbar(
             }
             TaskbarStyle::Card => {
                 // 独立微卡片样式：平滑悬停高亮 + 按压微缩 + 连续防穿透底框
-                let (bg_n, bg_h, bd_n, bd_h) = if opts.taskbar_light_theme {
+                let (bg_n_raw, bg_h_raw, bd_n_raw, bd_h_raw) = if opts.taskbar_light_theme {
                     (
-                        Color::rgba(255, 255, 255, 178),
-                        Color::rgba(255, 255, 255, 236),
-                        Color::rgba(15, 23, 42, 28),
-                        Color::rgba(15, 23, 42, 60),
+                        Color::rgba(255, 255, 255, 230),
+                        Color::rgba(255, 255, 255, 246),
+                        Color::rgba(15, 23, 42, 38),
+                        Color::rgba(15, 23, 42, 68),
                     )
                 } else {
                     (
-                        Color::rgba(0x14, 0x16, 0x1C, 150),
-                        Color::rgba(38, 44, 56, 215),
-                        Color::rgba(255, 255, 255, 44),
-                        Color::rgba(255, 255, 255, 82),
+                        Color::rgba(0x14, 0x16, 0x1C, 215),
+                        Color::rgba(38, 44, 56, 235),
+                        Color::rgba(255, 255, 255, 56),
+                        Color::rgba(255, 255, 255, 90),
                     )
                 };
-                let card_bg = lerp_color(bg_n, bg_h, hover_t);
-                let card_border = lerp_color(bd_n, bd_h, hover_t);
+                let card_bg = lerp_color(
+                    scale_bg(bg_n_raw, bg_factor),
+                    scale_bg(bg_h_raw, (bg_factor + 0.22).min(1.0)),
+                    hover_t,
+                );
+                let card_border = lerp_color(
+                    scale_bg(bd_n_raw, bg_factor),
+                    scale_bg(bd_h_raw, (bg_factor + 0.35).min(1.0)),
+                    hover_t,
+                );
                 let inset = press_t * 0.7 * s;
 
                 if devices.is_empty() {
@@ -459,25 +483,37 @@ fn render_taskbar(
                 // 环内数字样式：平滑悬停胶囊渐变底框 + 完整防穿透范围
                 let inset = press_t * 0.7 * s;
                 let pad = 2.0 * s + inset;
-                let (bg_n, bg_h, bd_n, bd_h) = if opts.taskbar_light_theme {
+                let (bg_n_raw, bg_h_raw, bd_n_raw, bd_h_raw) = if opts.taskbar_light_theme {
                     (
-                        Color::rgba(15, 23, 42, 14),
-                        Color::rgba(255, 255, 255, 218),
-                        Color::rgba(15, 23, 42, 22),
-                        Color::rgba(15, 23, 42, 54),
+                        Color::rgba(255, 255, 255, 185),
+                        Color::rgba(255, 255, 255, 226),
+                        Color::rgba(15, 23, 42, 32),
+                        Color::rgba(15, 23, 42, 58),
                     )
                 } else {
                     (
-                        Color::rgba(255, 255, 255, 16),
-                        Color::rgba(255, 255, 255, 42),
-                        Color::rgba(255, 255, 255, 26),
-                        Color::rgba(255, 255, 255, 76),
+                        Color::rgba(34, 38, 48, 175),
+                        Color::rgba(50, 56, 70, 218),
+                        Color::rgba(255, 255, 255, 40),
+                        Color::rgba(255, 255, 255, 80),
                     )
                 };
-                let bg = lerp_color(bg_n, bg_h, hover_t);
-                let border = lerp_color(bd_n, bd_h, hover_t);
-                c.fill_round_rect(pad, pad, wf - pad * 2.0, hf - pad * 2.0, 9.0 * s, bg);
-                c.stroke_round_rect(pad + 0.5, pad + 0.5, wf - pad * 2.0 - 1.0, hf - pad * 2.0 - 1.0, 9.0 * s, 1.0 * s, border);
+                let bg = lerp_color(
+                    scale_bg(bg_n_raw, bg_factor),
+                    scale_bg(bg_h_raw, (bg_factor + 0.20).min(1.0)),
+                    hover_t,
+                );
+                let border = lerp_color(
+                    scale_bg(bd_n_raw, bg_factor),
+                    scale_bg(bd_h_raw, (bg_factor + 0.30).min(1.0)),
+                    hover_t,
+                );
+                if bg.a > 0 {
+                    c.fill_round_rect(pad, pad, wf - pad * 2.0, hf - pad * 2.0, 9.0 * s, bg);
+                }
+                if border.a > 0 {
+                    c.stroke_round_rect(pad + 0.5, pad + 0.5, wf - pad * 2.0 - 1.0, hf - pad * 2.0 - 1.0, 9.0 * s, 1.0 * s, border);
+                }
 
                 let cy = hf * 0.5;
                 if devices.is_empty() {

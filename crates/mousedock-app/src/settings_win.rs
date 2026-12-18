@@ -40,7 +40,10 @@ pub const ACT_TB_RING: usize = 10;
 pub const ACT_TB_CARD: usize = 11;
 pub const ACT_TOGGLE_CONT_RING: usize = 12;
 pub const ACT_TB_ANCHOR_LEFT: usize = 13;
-pub const ACT_TB_ANCHOR_TRAY: usize = 14;
+pub const ACT_TB_ANCHOR_ICONS_LEFT: usize = 14;
+pub const ACT_TB_ANCHOR_ICONS_RIGHT: usize = 15;
+pub const ACT_TB_ANCHOR_TRAY: usize = 16;
+pub const ACT_TB_BG_OPACITY: usize = 17; // param = 0..=100
 
 pub const ACT_THEME_DUSK: usize = 20;
 pub const ACT_THEME_MINT: usize = 21;
@@ -65,7 +68,7 @@ pub const ACT_DEVICE_TOGGLE_VISIBLE: usize = 60;
 pub const ACT_DEVICE_TOGGLE_RECOG: usize = 61;
 
 const BASE_W: i32 = 540;
-const BASE_H: i32 = 656;
+const BASE_H: i32 = 694;
 
 fn wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -384,39 +387,66 @@ fn render_and_build_hits(st: &mut SettingsWindowState, width: i32, height: i32, 
 
         y += 34.0 * s;
         let tb_anchor = settings.resolved_taskbar_anchor();
-        let aw = (inner_w - gap) * 0.5;
-        draw_chip(
-            c,
-            &mut hits,
-            &palette,
-            s,
+        let aw = (inner_w - gap * 3.0) / 4.0;
+        let anchor_items = [
+            ("位置：最左侧", TaskbarAnchor::Left, ACT_TB_ANCHOR_LEFT),
+            ("位置：图标左", TaskbarAnchor::IconsLeft, ACT_TB_ANCHOR_ICONS_LEFT),
+            ("位置：图标右", TaskbarAnchor::IconsRight, ACT_TB_ANCHOR_ICONS_RIGHT),
+            ("位置：托盘左", TaskbarAnchor::Tray, ACT_TB_ANCHOR_TRAY),
+        ];
+        for (i, (lbl, anc, act)) in anchor_items.iter().enumerate() {
+            draw_chip(
+                c,
+                &mut hits,
+                &palette,
+                s,
+                pad + i as f32 * (aw + gap),
+                y,
+                aw,
+                28.0 * s,
+                lbl,
+                tb_anchor == *anc,
+                *act,
+                0,
+            );
+        }
+
+        y += 34.0 * s;
+        let op_lbl_w = 88.0 * s;
+        c.draw_text(
+            "底板透明度",
             pad,
             y,
-            aw,
+            op_lbl_w,
             28.0 * s,
-            "任务栏位置：左侧空位（推荐）",
-            tb_anchor == TaskbarAnchor::Left,
-            ACT_TB_ANCHOR_LEFT,
-            0,
+            11.5 * s,
+            TextWeight::Medium,
+            TextAlign::Left,
+            palette.text_secondary,
         );
-        draw_chip(
-            c,
-            &mut hits,
-            &palette,
-            s,
-            pad + aw + gap,
-            y,
-            aw,
-            28.0 * s,
-            if tb_anchor == TaskbarAnchor::Custom {
-                "任务栏位置：自定义（可按住拖动）"
+        let op_vals = [0u8, 25, 50, 75, 100];
+        let op_w = (inner_w - op_lbl_w - gap * 4.0) / 5.0;
+        for (i, &pct) in op_vals.iter().enumerate() {
+            let lbl = if pct == 0 {
+                "0% 透明".to_string()
             } else {
-                "任务栏位置：托盘左侧（支持拖动）"
-            },
-            tb_anchor == TaskbarAnchor::Tray || tb_anchor == TaskbarAnchor::Custom,
-            ACT_TB_ANCHOR_TRAY,
-            0,
-        );
+                format!("{pct}%")
+            };
+            draw_chip(
+                c,
+                &mut hits,
+                &palette,
+                s,
+                pad + op_lbl_w + i as f32 * (op_w + gap),
+                y,
+                op_w,
+                28.0 * s,
+                &lbl,
+                (settings.taskbar_bg_opacity as i32 - pct as i32).abs() <= 12,
+                ACT_TB_BG_OPACITY,
+                pct as isize,
+            );
+        }
 
         // ── 区块 2：主题配色（4 套原版预设）──
         y += 40.0 * s;

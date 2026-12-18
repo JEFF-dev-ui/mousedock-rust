@@ -4,6 +4,10 @@
 
 ### Highlights
 
+- **RK R98Pro V2 2.4G Keyboard Protocol, Complete 5-Position Taskbar Anchors & Adjustable Background Opacity**:
+  - Added read-only RK R98Pro V2 (`258A:01BB` / `258A:0233`) connection, identity (`0A0000000046`), and battery/charging protocol (`mousedock-protocol/src/rk.rs`).
+  - Completed all 5 taskbar positioning modes (`Left`, `IconsLeft`, `IconsRight`, `Tray`, and free click-and-drag `Custom`), combining background UI Automation with a pure Win32 `Start + ReBarWindow32` geometry fallback so icons are never overlapped even if security software blocks cross-process UIA.
+  - Added adjustable taskbar capsule background opacity (`0%`, `25%`, `50%`, `75%`, `100%`) across Flyout, Settings, and context menu while maintaining click-through protection at `0%`.
 - **In-Icon Liquid-Fill Battery Glyphs & Free Taskbar Drag Positioning**:
   - Replaced external battery bars in the taskbar capsule and Flyout panel with minimalist bottom-up liquid-fill vector glyphs (`draw_filled_battery_glyph`) across Mouse, Keyboard, Headset, Controller, and generic peripherals.
   - Added flexible taskbar anchor modes (`TaskbarAnchor::Left` default / `Tray` / `Custom`) plus direct click-and-drag horizontal repositioning right on the taskbar (with 6px drag threshold to separate dragging from Flyout click, automatic taskbar clamping, and quick anchor switches in Flyout, Settings, and context menu).
