@@ -4,6 +4,10 @@
 
 ### Highlights
 
+- **Custom Modern App Icon, DWM Theme-Matched Titlebar & Legacy Settings Fix**:
+  - Designed a modern minimalist app icon (midnight-indigo to mint-cyan rounded gradient with a 3-segment energy ring and glowing star core, `assets/app.ico` with 16/24/32/48/256px) and upgraded zero-dep `build.rs` to embed `RT_ICON`, `RT_GROUP_ICON`, and `RT_MANIFEST` in one COFF `.rsrc` object.
+  - Applied Win11 native `DwmSetWindowAttribute` (`DWMWA_USE_IMMERSIVE_DARK_MODE`, `DWMWA_CAPTION_COLOR`, `DWMWA_TEXT_COLOR`, `DWMWA_BORDER_COLOR`) to the Settings window so the top titlebar seamlessly blends with every theme.
+  - Fixed a bug where legacy C# `settings.json` (`SelectedDeviceIds` with `ble-*`/`instance-*`) hid all detected Rust devices on the taskbar (`—`), adding both v9 migration cleanup and HAL fallback protection, plus direct-write fallback when `.tmp` creation is blocked.
 - **Smooth Taskbar Micro-Animations & Slide-Up Vector Flyout**:
   - Added on-demand 60fps damped animations for the taskbar capsule (timer automatically stops once settled for 0% idle CPU): smooth hover fade, sliding per-device slot highlight pill, left-click press bounce, appear fade-in, and charging shimmer/pulse.
   - Replaced left-click plain menu with an on-demand native Direct2D **Flyout Panel** featuring a 210ms cubic ease-out slide-up fade-in (`14px -> 0px`) and 140ms quadratic ease-in slide-down fade-out (window destroyed on close for zero idle RAM). Includes interactive device cards, 1-click taskbar style toggles, 4 theme swatches, refresh, settings, and quick mode switching; right-click still opens the full Win32 context menu.

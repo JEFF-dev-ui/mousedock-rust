@@ -6,7 +6,11 @@ use mousedock_core::{AppSettings, DeviceInfo, SurfaceMode, TaskbarStyle, ThemePa
 use mousedock_render::d2d::{SoftwareRenderer, TextAlign, TextWeight};
 use mousedock_render::disable_ime;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+    DWMWA_USE_IMMERSIVE_DARK_MODE,
+};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, EndPaint, InvalidateRect, PAINTSTRUCT, SRCCOPY,
 };
@@ -14,10 +18,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-    GetWindowLongPtrW, LoadCursorW, PostMessageW, RegisterClassExW, SetForegroundWindow,
-    SetWindowLongPtrW, ShowWindow, CW_USEDEFAULT, GWLP_USERDATA, IDC_ARROW, SW_SHOW, WM_APP,
-    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_PAINT, WNDCLASSEXW,
-    WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    GetWindowLongPtrW, LoadCursorW, LoadIconW, PostMessageW, RegisterClassExW, SendMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, CW_USEDEFAULT, GWLP_USERDATA, ICON_BIG,
+    ICON_SMALL, IDC_ARROW, SW_SHOW, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONUP, WM_PAINT, WM_SETICON, WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX,
+    WS_OVERLAPPED, WS_SYSMENU,
 };
 
 pub const WM_SETTINGS_CLOSED: u32 = WM_APP + 10;
@@ -64,6 +69,44 @@ fn wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
 }
 
+fn to_colorref(c: Color) -> u32 {
+    (c.r as u32) | ((c.g as u32) << 8) | ((c.b as u32) << 16)
+}
+
+/// 通过 Win11 DWM 属性同步系统标题栏、文字和边框配色，让顶部标题栏与当前主题融为一体。
+fn apply_dwm_theme(hwnd: HWND, palette: &ThemePalette) {
+    unsafe {
+        let dark = BOOL::from(!palette.is_light);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const BOOL as *const _,
+            std::mem::size_of::<BOOL>() as u32,
+        );
+        let caption = to_colorref(palette.bg_top);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            &caption as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let text = to_colorref(palette.text_primary);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR,
+            &text as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let border = to_colorref(palette.border);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
 #[derive(Clone, Copy)]
 struct HitZone {
     x: f32,
@@ -106,10 +149,13 @@ pub fn open_or_focus(
     let cls = wide("MouseDockRustSettingsWnd");
     let title = wide("MouseDock 设置");
     let hinstance = unsafe { GetModuleHandleW(None).ok()? };
+    let app_icon = unsafe { LoadIconW(hinstance, PCWSTR(1usize as *const u16)).unwrap_or_default() };
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         lpfnWndProc: Some(settings_wnd_proc),
         hInstance: hinstance.into(),
+        hIcon: app_icon,
+        hIconSm: app_icon,
         hCursor: unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() },
         lpszClassName: PCWSTR(cls.as_ptr()),
         ..Default::default()
@@ -152,6 +198,15 @@ pub fn open_or_focus(
 
     disable_ime(hwnd);
 
+    let initial_palette = ThemePalette::by_id(&snap.settings.theme_id);
+    apply_dwm_theme(hwnd, &initial_palette);
+    if !app_icon.is_invalid() {
+        unsafe {
+            let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(app_icon.0 as isize));
+            let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(app_icon.0 as isize));
+        }
+    }
+
     let state = Box::new(SettingsWindowState {
         owner,
         renderer,
@@ -172,6 +227,8 @@ pub fn update_snapshot(hwnd: HWND, snap: SettingsSnapshot) {
     unsafe {
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsWindowState;
         if let Some(st) = ptr.as_mut() {
+            let pal = ThemePalette::by_id(&snap.settings.theme_id);
+            apply_dwm_theme(hwnd, &pal);
             st.snap = snap;
             let _ = InvalidateRect(hwnd, None, false);
         }

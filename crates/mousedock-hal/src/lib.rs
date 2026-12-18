@@ -86,6 +86,17 @@ pub fn scan_all_devices_with_cache(
         }
     }
 
+    // 兜底：若历史配置中的 SelectedDeviceIds 非空，但与当前硬件实例键一条都不匹配，
+    // 自动回退为全部选中，杜绝“已识别电量却全被过滤、任务栏只显示 —”的假空态。
+    if !settings.selected_device_ids.is_empty()
+        && !devices.is_empty()
+        && devices.iter().all(|d| !d.selected)
+    {
+        for dev in &mut devices {
+            dev.selected = true;
+        }
+    }
+
     devices.sort_by(|a, b| {
         (b.level.is_some() || !b.battery_band.is_empty())
             .cmp(&(a.level.is_some() || !a.battery_band.is_empty()))

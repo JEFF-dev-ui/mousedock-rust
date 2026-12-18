@@ -104,8 +104,10 @@ impl AppSettings {
     }
 
     /// 从 JSON 反序列化并执行一次性版本迁移：
-    /// v8 -> v9 将旧默认 "ring" 升级为带完整点击范围的 "capsule"，
-    /// 用户在 v9 下手动选择的样式将被持久化保留，不再覆盖。
+    /// - v7/v8 -> v9 将旧默认 "ring" 升级为带完整点击范围的 "capsule"；
+    /// - 清理旧版 C# 不兼容格式的 SelectedDeviceIds（如 `instance-*` / `ble-*`），
+    ///   避免老用户升级后所有已识别设备被过滤掉而任务栏只显示 `—`；
+    /// - 用户在 v9 下手动选择的样式与设备筛选将被持久化保留，不再覆盖。
     pub fn from_json_str(text: &str) -> Result<Self, serde_json::Error> {
         let mut parsed: Self = serde_json::from_str(text)?;
         if parsed.version < 9 {
@@ -114,6 +116,10 @@ impl AppSettings {
             {
                 parsed.taskbar_style = "capsule".to_string();
             }
+            parsed.selected_device_ids.retain(|id| {
+                let low = id.trim().to_ascii_lowercase();
+                !low.starts_with("instance-") && !low.starts_with("ble-")
+            });
             parsed.version = 9;
         }
         Ok(parsed)
@@ -184,7 +190,7 @@ impl SettingsStore {
         (AppSettings::default(), false)
     }
 
-    /// 原子写盘（临时文件 + rename），返回真实写入结果。
+    /// 原子写盘（优先临时文件 + rename；若安全软件拦截 `.tmp` 创建则自动回退直接覆写 `settings.json`）。
     pub fn try_save(&self, settings: &AppSettings) -> Result<(), String> {
         fs::create_dir_all(&self.dir).map_err(|e| format!("创建配置目录失败: {e}"))?;
         let path = self.file_path();
@@ -198,13 +204,17 @@ impl SettingsStore {
         ));
         let json =
             serde_json::to_string_pretty(settings).map_err(|e| format!("序列化配置失败: {e}"))?;
-        fs::write(&tmp, json).map_err(|e| format!("写入临时配置失败: {e}"))?;
+        if let Err(tmp_err) = fs::write(&tmp, &json) {
+            // 部分环境/防护软件会禁止未签名程序新建 .tmp 文件，自动尝试直接覆写既有 settings.json
+            return fs::write(&path, &json)
+                .map_err(|direct_err| format!("写入配置失败: {tmp_err} / 直接写入亦失败: {direct_err}"));
+        }
         if let Err(err) = fs::rename(&tmp, &path) {
-            // Windows 上若目标已存在，先删除旧文件或回退覆盖写入
             let _ = fs::remove_file(&path);
             if let Err(err2) = fs::rename(&tmp, &path) {
                 let _ = fs::remove_file(&tmp);
-                return Err(format!("替换配置文件失败: {err} / {err2}"));
+                return fs::write(&path, &json)
+                    .map_err(|direct_err| format!("替换配置文件失败: {err} / {err2} / {direct_err}"));
             }
         }
         Ok(())
@@ -239,10 +249,17 @@ mod tests {
 
     #[test]
     fn upgrades_v8_default_ring_to_capsule_once_and_respects_v9_choice() {
-        let v8_loaded =
-            AppSettings::from_json_str(r#"{ "Version": 8, "TaskbarStyle": "ring" }"#).unwrap();
+        let v8_loaded = AppSettings::from_json_str(
+            r#"{
+                "Version": 7,
+                "TaskbarStyle": "ring",
+                "SelectedDeviceIds": ["ble-c791bae134c0", "instance-14dd4a9523d4c55a7b7b18fb"]
+            }"#,
+        )
+        .unwrap();
         assert_eq!(v8_loaded.version, 9);
         assert_eq!(v8_loaded.resolved_taskbar_style(), TaskbarStyle::Capsule);
+        assert!(v8_loaded.selected_device_ids.is_empty());
 
         let v9_loaded =
             AppSettings::from_json_str(r#"{ "Version": 9, "TaskbarStyle": "ring" }"#).unwrap();

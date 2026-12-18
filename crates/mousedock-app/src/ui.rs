@@ -1106,6 +1106,23 @@ impl AppState {
                 .disabled_recognition_device_ids
                 .iter()
                 .any(|id| id.eq_ignore_ascii_case(&dev.id));
+            if !self.settings.selected_device_ids.is_empty() {
+                dev.selected = self
+                    .settings
+                    .selected_device_ids
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(&dev.id));
+            } else {
+                dev.selected = true;
+            }
+        }
+        if !self.settings.selected_device_ids.is_empty()
+            && !self.devices.is_empty()
+            && self.devices.iter().all(|d| !d.selected)
+        {
+            for dev in &mut self.devices {
+                dev.selected = true;
+            }
         }
     }
 
