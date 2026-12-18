@@ -4,6 +4,8 @@
 
 ### Highlights
 
+- **Filter Disconnected Paired Bluetooth Devices**:
+  - Added pure Win32 `DEVPKEY_Aep_IsConnected` (`{83DA6326-97A6-4088-9453-A1923F573B29}, 15`) parent-walking check across `bt_system`, `ble`, and Bluetooth `hid_enum` paths so paired-but-disconnected Bluetooth peripherals with cached battery values no longer appear in the device list or taskbar.
 - **Custom Modern App Icon, DWM Theme-Matched Titlebar & Legacy Settings Fix**:
   - Designed a modern minimalist app icon (midnight-indigo to mint-cyan rounded gradient with a 3-segment energy ring and glowing star core, `assets/app.ico` with 16/24/32/48/256px) and upgraded zero-dep `build.rs` to embed `RT_ICON`, `RT_GROUP_ICON`, and `RT_MANIFEST` in one COFF `.rsrc` object.
   - Applied Win11 native `DwmSetWindowAttribute` (`DWMWA_USE_IMMERSIVE_DARK_MODE`, `DWMWA_CAPTION_COLOR`, `DWMWA_TEXT_COLOR`, `DWMWA_BORDER_COLOR`) to the Settings window so the top titlebar seamlessly blends with every theme.

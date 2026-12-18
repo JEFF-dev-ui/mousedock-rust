@@ -115,6 +115,11 @@ pub fn scan_paired_ble_batteries() -> Vec<DeviceInfo> {
                 continue;
             }
 
+            // 过滤仅配对未连接的离线 BLE 设备
+            if crate::bt_system::is_bluetooth_devnode_connected(dev_data.DevInst) != Some(true) {
+                continue;
+            }
+
             let path = read_interface_path(detail_ptr, required as usize);
             if path.is_empty() {
                 continue;

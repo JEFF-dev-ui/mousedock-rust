@@ -6,20 +6,27 @@ use mousedock_core::{DeviceInfo, DeviceKind};
 use mousedock_protocol::routes::{self, HandledBy};
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_Get_DevNode_PropertyW, CM_Get_DevNode_Status, SetupDiDestroyDeviceInfoList,
+    CM_Get_DevNode_PropertyW, CM_Get_DevNode_Status, CM_Get_Parent, SetupDiDestroyDeviceInfoList,
     SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDeviceInstanceIdW,
     SetupDiGetDeviceRegistryPropertyW, CM_DEVNODE_STATUS_FLAGS, CM_PROB, CR_SUCCESS,
     DIGCF_ALLCLASSES, DIGCF_PRESENT, DN_STARTED, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME,
     SP_DEVINFO_DATA,
 };
 use windows::Win32::Devices::Properties::{
-    DEVPROPKEY, DEVPROPTYPE, DEVPROP_TYPE_BYTE, DEVPROP_TYPE_UINT32,
+    DEVPROPKEY, DEVPROPTYPE, DEVPROP_TYPE_BOOLEAN, DEVPROP_TYPE_BYTE, DEVPROP_TYPE_UINT32,
 };
 
 /// Windows 标准蓝牙电量 PnP 属性键：`{104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2`（0..=100）。
 const DEVPKEY_BLUETOOTH_BATTERY: DEVPROPKEY = DEVPROPKEY {
     fmtid: GUID::from_u128(0x104EA319_6EE2_4701_BD47_8DDBF425BBE5),
     pid: 2,
+};
+
+/// Windows 蓝牙真实连接状态 PnP 属性键（`DEVPKEY_Aep_IsConnected` / `System.Devices.Aep.IsConnected`）：
+/// 已配对但未连接的蓝牙设备在 Windows 中仍保持 `DN_STARTED` 且缓存旧电量，必须用该属性过滤离线设备。
+const DEVPKEY_AEP_IS_CONNECTED: DEVPROPKEY = DEVPROPKEY {
+    fmtid: GUID::from_u128(0x83DA6326_97A6_4088_9453_A1923F573B29),
+    pid: 15,
 };
 
 /// Windows 设备容器 ID，用于把同一蓝牙耳机的多个 PnP 子节点（HFP / A2DP / HID）归并到同一设备。
@@ -75,6 +82,13 @@ fn scan_enumerator(enumerator: &str, out: &mut BTreeMap<String, DeviceInfo>) {
                 continue;
             }
 
+            // 严格校验蓝牙真实连接状态：过滤已配对但未连接（缓存了历史旧电量）的离线设备
+            match is_bluetooth_devnode_connected(dev_data.DevInst) {
+                Some(false) => continue,
+                None if enumerator != "BTHENUM" => continue,
+                _ => {}
+            }
+
             let Some(level) = read_bt_battery_prop(dev_data.DevInst) else {
                 continue;
             };
@@ -122,6 +136,39 @@ fn scan_enumerator(enumerator: &str, out: &mut BTreeMap<String, DeviceInfo>) {
 
         let _ = SetupDiDestroyDeviceInfoList(dev_info);
     }
+}
+
+/// 查询蓝牙 DevNode 及其父节点（最多向上 3 层）的 `DEVPKEY_Aep_IsConnected` 真实连接状态。
+/// 返回 `Some(true)` 表示当前已连接，`Some(false)` 表示仅配对未连接，`None` 表示节点未提供该属性。
+pub(crate) unsafe fn is_bluetooth_devnode_connected(mut dev_inst: u32) -> Option<bool> {
+    for _ in 0..4 {
+        let mut prop_type = DEVPROPTYPE(0);
+        let mut buf = [0u8; 4];
+        let mut size = buf.len() as u32;
+        let cr = CM_Get_DevNode_PropertyW(
+            dev_inst,
+            &DEVPKEY_AEP_IS_CONNECTED,
+            &mut prop_type,
+            Some(buf.as_mut_ptr()),
+            &mut size,
+            0,
+        );
+        if cr == CR_SUCCESS && size > 0 {
+            if prop_type == DEVPROP_TYPE_BOOLEAN || prop_type == DEVPROP_TYPE_BYTE {
+                return Some(buf[0] != 0);
+            }
+            if prop_type == DEVPROP_TYPE_UINT32 && size >= 4 {
+                return Some(u32::from_le_bytes(buf) != 0);
+            }
+        }
+        let mut parent = 0u32;
+        if CM_Get_Parent(&mut parent, dev_inst, 0) != CR_SUCCESS || parent == 0 || parent == dev_inst
+        {
+            break;
+        }
+        dev_inst = parent;
+    }
+    None
 }
 
 unsafe fn read_bt_battery_prop(dev_inst: u32) -> Option<u8> {

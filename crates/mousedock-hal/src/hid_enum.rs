@@ -162,6 +162,16 @@ pub fn enumerate_and_query(safe_mode: bool, disabled_ids: &[String]) -> Vec<Devi
             if is_internal_bus_device(&path, &instance_id) {
                 continue;
             }
+            let upper_inst = instance_id.to_ascii_uppercase();
+            let upper_path = path.to_ascii_uppercase();
+            if (upper_inst.contains("BTHLE")
+                || upper_inst.contains("BTHENUM")
+                || upper_path.contains("BTHLE")
+                || upper_path.contains("BTHENUM"))
+                && crate::bt_system::is_bluetooth_devnode_connected(dev_data.DevInst) == Some(false)
+            {
+                continue;
+            }
             let scope_key = resolve_physical_scope(dev_data.DevInst, &instance_id, &path);
 
             let Some(handle) = HidHandle::open_metadata(&path) else {
