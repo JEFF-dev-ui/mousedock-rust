@@ -1,0 +1,114 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v2.0.0-alpha.2)"
+        required: true
+        default: "v2.0.0-alpha.2"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build & Package Release (Windows x64)
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag }}"
+          } else {
+            $tag = "${{ github.ref_name }}"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Install Rust GNU toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --verbose
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Stage release artifacts and SHA-256 checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target\release\MouseDock.exe" "dist\MouseDock.exe"
+          $hash = (Get-FileHash "dist\MouseDock.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  MouseDock.exe" | Out-File -FilePath "dist\SHA256SUMS.txt" -Encoding ascii -NoNewline
+          $sizeKb = [math]::Round((Get-Item "dist\MouseDock.exe").Length / 1KB, 1)
+          Write-Host "Staged MouseDock.exe ($sizeKb KB), SHA256=$hash"
+
+      - name: Upload unsigned build artifact
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: mousedock-win-x64-unsigned
+          path: dist/
+          retention-days: 14
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mousedock-win-x64-unsigned
+          path: dist
+
+      # SignPath Foundation integration (automatically enabled once SignPath secrets are configured):
+      - name: Submit signing request to SignPath.io
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ needs.build.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist-signed
+
+      - name: Use signed binary if SignPath is enabled
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        shell: pwsh
+        run: |
+          if (Test-Path "dist-signed\MouseDock.exe") {
+            Copy-Item "dist-signed\MouseDock.exe" "dist\MouseDock.exe" -Force
+            $hash = (Get-FileHash "dist\MouseDock.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  MouseDock.exe" | Out-File -FilePath "dist\SHA256SUMS.txt" -Encoding ascii -NoNewline
+          }
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: MouseDock Rust ${{ needs.build.outputs.tag }}
+          prerelease: ${{ contains(needs.build.outputs.tag, '-') }}
+          generate_release_notes: true
+          files: |
+            dist/MouseDock.exe
+            dist/SHA256SUMS.txt

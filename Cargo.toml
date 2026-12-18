@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mousedock-core",
+    "crates/mousedock-protocol",
+    "crates/mousedock-hal",
+    "crates/mousedock-render",
+    "crates/mousedock-app",
+]
+
+[workspace.package]
+version = "2.0.0-alpha.2"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+windows = { version = "0.58", default-features = false }
+windows-core = "0.58"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,826 @@
+use mousedock_core::theme::Color;
+use mousedock_core::{DeviceInfo, DeviceKind, SurfaceMode, TaskbarStyle, ThemePalette};
+
+use crate::d2d::{DibSurface, SoftwareRenderer, TextAlign, TextWeight};
+use crate::glyphs::{draw_battery_ring, draw_device_glyph};
+
+#[derive(Debug, Clone, Copy)]
+pub struct SurfaceRenderOptions {
+    pub low_threshold: u8,
+    pub scale: f32,
+    pub taskbar_style: TaskbarStyle,
+    pub taskbar_hovered: bool,
+    pub continuous_ring: bool,
+    pub taskbar_light_theme: bool,
+    pub taskbar_size_percent: f32,
+    pub always_on_top: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockHeaderAction {
+    Refresh,
+    Pin,
+    Settings,
+    Hide,
+}
+
+/// 命中测试主悬浮卡片标题栏右上角 4 个快捷矢量按钮。
+pub fn dock_header_hit_test(x: i32, y: i32, width: i32, scale: f32) -> Option<DockHeaderAction> {
+    let xf = x as f32;
+    let yf = y as f32;
+    let wf = width as f32;
+    let top = 12.0 * scale;
+    let bottom = 39.0 * scale;
+    if yf < top || yf > bottom {
+        return None;
+    }
+    let btn_w = 27.0 * scale;
+    let right_pad = 14.0 * scale;
+    let actions = [
+        DockHeaderAction::Refresh,
+        DockHeaderAction::Pin,
+        DockHeaderAction::Settings,
+        DockHeaderAction::Hide,
+    ];
+    for (idx, act) in actions.iter().enumerate() {
+        let rev = (actions.len() - idx) as f32;
+        let bx0 = wf - right_pad - rev * btn_w;
+        let bx1 = bx0 + btn_w;
+        if xf >= bx0 && xf <= bx1 {
+            return Some(*act);
+        }
+    }
+    None
+}
+
+/// 根据原版 WPF 尺寸精确计算窗口像素宽高。
+pub fn compute_surface_size(
+    mode: SurfaceMode,
+    devices: &[&DeviceInfo],
+    opts: SurfaceRenderOptions,
+) -> (i32, i32) {
+    let s = opts.scale;
+    let tb_scale = (opts.taskbar_size_percent.clamp(50.0, 150.0) / 100.0) * s;
+    let count = devices.len().clamp(1, 6);
+    let (w, h) = match mode {
+        SurfaceMode::Taskbar => {
+            let shown = devices.len().clamp(1, 4) as f32;
+            let (bw, bh) = match opts.taskbar_style {
+                TaskbarStyle::Capsule => {
+                    let sep = (shown - 1.0).max(0.0) * 5.0;
+                    (12.0 + shown * 56.0 + sep + 4.0, 36.0)
+                }
+                TaskbarStyle::Card => (shown * 72.0 + 10.0, 38.0),
+                TaskbarStyle::Ring => (shown * 74.0 + 12.0, 38.0),
+            };
+            return ((bw * tb_scale).round() as i32, (bh * tb_scale).round() as i32);
+        }
+        SurfaceMode::Dock => {
+            // 1:1 复刻 DockWindow.xaml: Width=316, 标题+设备卡片+底栏
+            let rows_h = if devices.is_empty() {
+                54.0
+            } else {
+                count as f32 * 80.0
+            };
+            (316.0, 12.0 + 34.0 + rows_h + 28.0 + 10.0)
+        }
+        SurfaceMode::Mini => {
+            // 1:1 复刻 MiniWindow.xaml: 2 列网格卡片
+            let shown = devices.len().clamp(1, 4);
+            let cols = if shown == 1 { 1 } else { 2 };
+            let rows = ((shown + 1) / 2).max(1);
+            (cols as f32 * 96.0 + 24.0, rows as f32 * 66.0 + 20.0)
+        }
+        SurfaceMode::Edge => {
+            // 1:1 复刻 ScreenEdgeWindow.cs: 垂直排列 40x56 DeviceBatteryBadge
+            let shown = devices.len().clamp(1, 5) as f32;
+            (48.0, shown * 60.0 + 8.0)
+        }
+        SurfaceMode::TrayOnly => (1.0, 1.0),
+    };
+    ((w * s).round() as i32, (h * s).round() as i32)
+}
+
+/// 1:1 复刻原版 MouseDock 的 4 种纯矢量常驻界面。
+pub fn render_surface(
+    renderer: &SoftwareRenderer,
+    mode: SurfaceMode,
+    devices: &[&DeviceInfo],
+    palette: &ThemePalette,
+    opts: SurfaceRenderOptions,
+) -> windows::core::Result<DibSurface> {
+    let (w, h) = compute_surface_size(mode, devices, opts);
+    match mode {
+        SurfaceMode::Taskbar => render_taskbar(renderer, w, h, devices, palette, opts),
+        SurfaceMode::Dock => render_dock(renderer, w, h, devices, palette, opts),
+        SurfaceMode::Mini => render_mini(renderer, w, h, devices, palette, opts),
+        SurfaceMode::Edge => render_edge(renderer, w, h, devices, palette, opts),
+        SurfaceMode::TrayOnly => renderer.render_to_dib(1, 1, |_| {}),
+    }
+}
+
+fn render_taskbar(
+    renderer: &SoftwareRenderer,
+    w: i32,
+    h: i32,
+    devices: &[&DeviceInfo],
+    palette: &ThemePalette,
+    opts: SurfaceRenderOptions,
+) -> windows::core::Result<DibSurface> {
+    let s = opts.scale * (opts.taskbar_size_percent.clamp(50.0, 150.0) / 100.0);
+    let fg = if opts.taskbar_light_theme {
+        Color::rgb(22, 26, 34)
+    } else {
+        Color::rgb(244, 246, 250)
+    };
+    let hovered = opts.taskbar_hovered;
+
+    renderer.render_to_dib(w, h, |c| {
+        let wf = w as f32;
+        let hf = h as f32;
+
+        // 整个窗口范围铺一层极低透明度命中保护底（alpha >= 2），
+        // 彻底杜绝 WS_EX_LAYERED 在透明缝隙/边缘像素点击穿透到下层任务栏！
+        let hit_guard = if opts.taskbar_light_theme {
+            Color::rgba(0, 0, 0, 2)
+        } else {
+            Color::rgba(255, 255, 255, 2)
+        };
+        c.fill_round_rect(0.0, 0.0, wf, hf, 10.0 * s, hit_guard);
+
+        match opts.taskbar_style {
+            TaskbarStyle::Capsule => {
+                // 一体化现代任务栏胶囊：清晰圆角范围 + 悬停高亮 + 设备图标 + 百分比 + 电量条
+                let pad = 2.0 * s;
+                let cx0 = pad;
+                let cy0 = pad;
+                let cw = (wf - pad * 2.0).max(1.0);
+                let ch = (hf - pad * 2.0).max(1.0);
+                let radius = 10.0 * s;
+
+                let (bg, border, sep_color, track_color) = if opts.taskbar_light_theme {
+                    if hovered {
+                        (
+                            Color::rgba(255, 255, 255, 238),
+                            Color::rgba(15, 23, 42, 62),
+                            Color::rgba(15, 23, 42, 34),
+                            Color::rgba(15, 23, 42, 30),
+                        )
+                    } else {
+                        (
+                            Color::rgba(255, 255, 255, 192),
+                            Color::rgba(15, 23, 42, 32),
+                            Color::rgba(15, 23, 42, 24),
+                            Color::rgba(15, 23, 42, 24),
+                        )
+                    }
+                } else if hovered {
+                    (
+                        Color::rgba(44, 50, 62, 224),
+                        Color::rgba(255, 255, 255, 82),
+                        Color::rgba(255, 255, 255, 42),
+                        Color::rgba(255, 255, 255, 38),
+                    )
+                } else {
+                    (
+                        Color::rgba(28, 32, 40, 182),
+                        Color::rgba(255, 255, 255, 40),
+                        Color::rgba(255, 255, 255, 28),
+                        Color::rgba(255, 255, 255, 30),
+                    )
+                };
+
+                c.fill_round_rect(cx0, cy0, cw, ch, radius, bg);
+                c.stroke_round_rect(cx0 + 0.5, cy0 + 0.5, cw - 1.0, ch - 1.0, radius, 1.0 * s, border);
+
+                let inner_left = cx0 + 6.0 * s;
+                let item_w = 56.0 * s;
+                let sep_w = 5.0 * s;
+
+                if devices.is_empty() {
+                    let gx = inner_left + 2.0 * s;
+                    let gy = cy0 + (ch - 15.0 * s) * 0.5;
+                    draw_device_glyph(c, DeviceKind::Mouse, gx, gy, 15.0 * s, 1.9, fg.with_alpha(180));
+                    c.draw_text(
+                        "—",
+                        inner_left + 18.0 * s,
+                        cy0 + 4.0 * s,
+                        36.0 * s,
+                        15.0 * s,
+                        11.2 * s,
+                        TextWeight::Bold,
+                        TextAlign::Center,
+                        fg.with_alpha(185),
+                    );
+                    c.fill_round_rect(
+                        inner_left + 21.0 * s,
+                        cy0 + ch - 8.0 * s,
+                        30.0 * s,
+                        3.0 * s,
+                        1.5 * s,
+                        track_color,
+                    );
+                    return;
+                }
+
+                for (i, dev) in devices.iter().take(4).enumerate() {
+                    let ix = inner_left + i as f32 * (item_w + sep_w);
+                    if i > 0 {
+                        let sx = ix - sep_w * 0.5;
+                        c.draw_line(
+                            sx,
+                            cy0 + 7.5 * s,
+                            sx,
+                            cy0 + ch - 7.5 * s,
+                            1.0 * s,
+                            sep_color,
+                        );
+                    }
+
+                    let opacity = if dev.stale { 130u8 } else { 255u8 };
+                    let fg_dev = fg.with_alpha(opacity);
+                    let accent = palette
+                        .battery_color(dev.level, dev.charging, opts.low_threshold)
+                        .with_alpha(opacity);
+                    let num_color = if dev.is_low_battery(opts.low_threshold) {
+                        palette.accent_low.with_alpha(opacity)
+                    } else if dev.charging {
+                        palette.accent_charging.with_alpha(opacity)
+                    } else {
+                        fg_dev
+                    };
+
+                    // 左侧 15x15 线性矢量设备图标（充电时右上角显示高亮指示点）
+                    let gx = ix + 1.5 * s;
+                    let gy = cy0 + (ch - 15.0 * s) * 0.5;
+                    draw_device_glyph(c, dev.kind, gx, gy, 15.0 * s, 1.9, fg_dev);
+                    if dev.charging {
+                        c.fill_circle(
+                            gx + 14.0 * s,
+                            gy + 2.2 * s,
+                            2.2 * s,
+                            palette.accent_charging.with_alpha(opacity),
+                        );
+                    }
+
+                    // 右侧上方：清晰的电量百分比（带 % 或档位）
+                    let txt = if let Some(lvl) = dev.level {
+                        format!("{lvl}%")
+                    } else if !dev.battery_band.is_empty() {
+                        dev.battery_band.clone()
+                    } else {
+                        "—".to_string()
+                    };
+                    c.draw_text(
+                        &txt,
+                        ix + 17.5 * s,
+                        cy0 + 4.0 * s,
+                        37.5 * s,
+                        15.0 * s,
+                        11.2 * s,
+                        TextWeight::Bold,
+                        TextAlign::Center,
+                        num_color,
+                    );
+
+                    // 右侧下方：30x3 精致圆角电量进度条
+                    let bar_x = ix + 21.0 * s;
+                    let bar_y = cy0 + ch - 8.2 * s;
+                    let bar_w = 30.0 * s;
+                    let bar_h = 3.0 * s;
+                    c.fill_round_rect(bar_x, bar_y, bar_w, bar_h, bar_h * 0.5, track_color);
+                    if let Some(lvl) = dev.level {
+                        let fill_w = (bar_w * (lvl.min(100) as f32 / 100.0)).max(bar_h);
+                        c.fill_round_rect(
+                            bar_x,
+                            bar_y,
+                            fill_w.min(bar_w),
+                            bar_h,
+                            bar_h * 0.5,
+                            accent,
+                        );
+                    }
+                }
+            }
+            TaskbarStyle::Card => {
+                // 独立微卡片样式：悬停高亮 + 外层已做连续防穿透底框
+                let (card_bg, card_border) = if opts.taskbar_light_theme {
+                    if hovered {
+                        (Color::rgba(255, 255, 255, 232), Color::rgba(15, 23, 42, 54))
+                    } else {
+                        (Color::rgba(255, 255, 255, 178), Color::rgba(15, 23, 42, 28))
+                    }
+                } else if hovered {
+                    (Color::rgba(36, 42, 52, 210), Color::rgba(255, 255, 255, 76))
+                } else {
+                    (Color::rgba(0x14, 0x16, 0x1C, 150), Color::rgba(255, 255, 255, 44))
+                };
+
+                if devices.is_empty() {
+                    c.fill_round_rect(4.0 * s, 2.0 * s, wf - 8.0 * s, hf - 4.0 * s, 8.0 * s, card_bg);
+                    c.stroke_round_rect(4.0 * s, 2.0 * s, wf - 8.0 * s, hf - 4.0 * s, 8.0 * s, 1.0 * s, card_border);
+                    draw_device_glyph(c, DeviceKind::Mouse, 12.0 * s, 10.5 * s, 17.0 * s, 2.0, fg.with_alpha(170));
+                    c.draw_text("—", 32.0 * s, 0.0, 34.0 * s, hf, 13.0 * s, TextWeight::Bold, TextAlign::Center, fg.with_alpha(180));
+                    return;
+                }
+
+                for (i, dev) in devices.iter().take(4).enumerate() {
+                    let opacity = if dev.stale { 120u8 } else { 255u8 };
+                    let fg_dev = fg.with_alpha(opacity);
+                    let num_color = if dev.is_low_battery(opts.low_threshold) {
+                        palette.accent_low.with_alpha(opacity)
+                    } else if dev.charging {
+                        palette.accent_charging.with_alpha(opacity)
+                    } else {
+                        fg_dev
+                    };
+                    let x0 = (5.0 + i as f32 * 72.0) * s;
+                    let cw = 66.0 * s;
+                    let ch = hf - 4.0 * s;
+                    let y0 = 2.0 * s;
+                    c.fill_round_rect(x0, y0, cw, ch, 8.0 * s, card_bg);
+                    c.stroke_round_rect(x0, y0, cw, ch, 8.0 * s, 1.0 * s, card_border);
+                    draw_device_glyph(c, dev.kind, x0 + 7.0 * s, y0 + (ch - 17.0 * s) * 0.5, 17.0 * s, 2.0, fg_dev);
+                    c.draw_text(
+                        &dev.compact_level_text(),
+                        x0 + 26.0 * s,
+                        y0,
+                        36.0 * s,
+                        ch,
+                        13.0 * s,
+                        TextWeight::Bold,
+                        TextAlign::Center,
+                        num_color,
+                    );
+                }
+            }
+            TaskbarStyle::Ring => {
+                // 环内数字样式：自带轻盈圆角点击范围底框，悬停时亮起 Win11 胶囊反馈，杜绝点穿任务栏
+                let pad = 2.0 * s;
+                let (bg, border) = if opts.taskbar_light_theme {
+                    if hovered {
+                        (Color::rgba(255, 255, 255, 212), Color::rgba(15, 23, 42, 48))
+                    } else {
+                        (Color::rgba(15, 23, 42, 14), Color::rgba(15, 23, 42, 22))
+                    }
+                } else if hovered {
+                    (Color::rgba(255, 255, 255, 36), Color::rgba(255, 255, 255, 72))
+                } else {
+                    (Color::rgba(255, 255, 255, 16), Color::rgba(255, 255, 255, 26))
+                };
+                c.fill_round_rect(pad, pad, wf - pad * 2.0, hf - pad * 2.0, 9.0 * s, bg);
+                c.stroke_round_rect(pad + 0.5, pad + 0.5, wf - pad * 2.0 - 1.0, hf - pad * 2.0 - 1.0, 9.0 * s, 1.0 * s, border);
+
+                let cy = hf * 0.5;
+                if devices.is_empty() {
+                    let cx = 25.0 * s;
+                    draw_battery_ring(c, cx, cy, 12.5 * s, None, fg, palette.ring_fill, opts.continuous_ring);
+                    draw_device_glyph(c, DeviceKind::Mouse, cx - 8.0 * s, cy - 8.0 * s, 16.0 * s, 1.8, fg.with_alpha(175));
+                    c.draw_text("—", 43.0 * s, 0.0, 32.0 * s, hf, 12.0 * s, TextWeight::SemiBold, TextAlign::Center, fg.with_alpha(185));
+                    return;
+                }
+
+                for (i, dev) in devices.iter().take(4).enumerate() {
+                    let opacity = if dev.stale { 120u8 } else { 255u8 };
+                    let accent = palette
+                        .battery_color(dev.level, dev.charging, opts.low_threshold)
+                        .with_alpha(opacity);
+                    let fg_dev = fg.with_alpha(opacity);
+                    let num_color = if dev.is_low_battery(opts.low_threshold) {
+                        palette.accent_low.with_alpha(opacity)
+                    } else if dev.charging {
+                        palette.accent_charging.with_alpha(opacity)
+                    } else {
+                        fg_dev
+                    };
+
+                    let x0 = (6.0 + i as f32 * 74.0) * s;
+                    let cx = x0 + 19.0 * s;
+                    let radius = 12.5 * s;
+                    draw_battery_ring(c, cx, cy, radius, dev.level, fg_dev, accent, opts.continuous_ring);
+                    let gsize = if dev.kind == DeviceKind::Headset {
+                        radius * 1.3
+                    } else {
+                        radius * 1.52
+                    };
+                    draw_device_glyph(c, dev.kind, cx - gsize * 0.5, cy - gsize * 0.5, gsize, 1.8, fg_dev);
+                    c.draw_text(
+                        &dev.compact_level_text(),
+                        x0 + 38.0 * s,
+                        0.0,
+                        33.0 * s,
+                        hf,
+                        12.0 * s,
+                        TextWeight::SemiBold,
+                        TextAlign::Center,
+                        num_color,
+                    );
+                }
+            }
+        }
+    })
+}
+
+/// 1:1 复刻 DockWindow.xaml：316px 渐变主卡片 + Logo 方块 + 设备卡片行 + MeterBar + 底栏文案。
+fn render_dock(
+    renderer: &SoftwareRenderer,
+    w: i32,
+    h: i32,
+    devices: &[&DeviceInfo],
+    palette: &ThemePalette,
+    opts: SurfaceRenderOptions,
+) -> windows::core::Result<DibSurface> {
+    let s = opts.scale;
+    renderer.render_to_dib(w, h, |c| {
+        let wf = w as f32;
+        let hf = h as f32;
+        // 渐变主卡片背景（StartPoint 0.1,0 -> EndPoint 0.9,1）
+        c.fill_round_rect_gradient(
+            0.5,
+            0.5,
+            wf - 1.0,
+            hf - 1.0,
+            16.0 * s,
+            (0.1, 0.0),
+            (0.9, 1.0),
+            palette.bg_top,
+            palette.bg_bottom,
+        );
+        c.stroke_round_rect(0.5, 0.5, wf - 1.0, hf - 1.0, 16.0 * s, 1.0 * s, palette.border);
+
+        // 标题行：14x14 圆角 5 渐变 Logo 方块 + MouseDock 14 SemiBold
+        let header_y = 14.0 * s;
+        c.fill_round_rect_gradient(
+            22.0 * s,
+            header_y + 5.0 * s,
+            14.0 * s,
+            14.0 * s,
+            5.0 * s,
+            (0.0, 0.0),
+            (1.0, 1.0),
+            palette.accent,
+            palette.accent2,
+        );
+        c.draw_text(
+            "MouseDock",
+            42.0 * s,
+            header_y,
+            130.0 * s,
+            24.0 * s,
+            14.0 * s,
+            TextWeight::SemiBold,
+            TextAlign::Left,
+            palette.text_primary,
+        );
+
+        // 右上角 4 个原版线性快捷按钮：刷新 / 置顶 / 设置 / 收起
+        let btn_w = 27.0 * s;
+        let btn_y = header_y;
+        let btn_c = palette.text_primary.with_alpha(205);
+        let right_pad = 14.0 * s;
+        // 1) 刷新
+        let rx = wf - right_pad - 4.0 * btn_w + btn_w * 0.5;
+        let ry = btn_y + 12.0 * s;
+        c.stroke_arc(rx, ry, 5.2 * s, 30.0, 290.0, 1.35 * s, btn_c);
+        c.draw_line(rx + 2.8 * s, ry - 4.5 * s, rx + 5.2 * s, ry - 2.0 * s, 1.35 * s, btn_c);
+        c.draw_line(rx + 5.2 * s, ry - 2.0 * s, rx + 2.2 * s, ry - 1.5 * s, 1.35 * s, btn_c);
+        // 2) 置顶（开启时高亮强调色）
+        let px = wf - right_pad - 3.0 * btn_w + btn_w * 0.5;
+        let pin_c = if opts.always_on_top { palette.accent } else { btn_c };
+        c.draw_line(px - 3.0 * s, ry - 5.0 * s, px + 3.0 * s, ry - 5.0 * s, 1.35 * s, pin_c);
+        c.stroke_polyline(
+            &[
+                (px - 2.0 * s, ry - 5.0 * s),
+                (px - 2.0 * s, ry - 1.0 * s),
+                (px - 4.5 * s, ry + 2.0 * s),
+                (px + 4.5 * s, ry + 2.0 * s),
+                (px + 2.0 * s, ry - 1.0 * s),
+                (px + 2.0 * s, ry - 5.0 * s),
+            ],
+            false,
+            1.35 * s,
+            pin_c,
+        );
+        c.draw_line(px, ry + 2.0 * s, px, ry + 6.0 * s, 1.35 * s, pin_c);
+        // 3) 设置（齿轮）
+        let sx = wf - right_pad - 2.0 * btn_w + btn_w * 0.5;
+        c.stroke_circle(sx, ry, 4.4 * s, 1.35 * s, btn_c);
+        c.fill_circle(sx, ry, 1.6 * s, btn_c);
+        for deg in (0..360).step_by(60) {
+            let rad = (deg as f32).to_radians();
+            c.draw_line(
+                sx + 4.4 * s * rad.cos(),
+                ry + 4.4 * s * rad.sin(),
+                sx + 6.2 * s * rad.cos(),
+                ry + 6.2 * s * rad.sin(),
+                1.3 * s,
+                btn_c,
+            );
+        }
+        // 4) 收起（横线）
+        let hx = wf - right_pad - 1.0 * btn_w + btn_w * 0.5;
+        c.draw_line(hx - 5.0 * s, ry, hx + 5.0 * s, ry, 1.45 * s, btn_c);
+
+        let list_top = 46.0 * s;
+        if devices.is_empty() {
+            c.draw_text(
+                "未发现无线外设，右键可切换模式",
+                15.0 * s,
+                list_top + 6.0 * s,
+                wf - 30.0 * s,
+                38.0 * s,
+                12.0 * s,
+                TextWeight::Normal,
+                TextAlign::Center,
+                palette.text_secondary,
+            );
+        } else {
+            for (i, dev) in devices.iter().take(6).enumerate() {
+                let row_y = list_top + i as f32 * 80.0 * s;
+                let row_h = 74.0 * s;
+                let row_x = 15.0 * s;
+                let row_w = wf - 30.0 * s;
+
+                // 设备行圆角 10 描边卡片
+                c.stroke_round_rect(row_x, row_y, row_w, row_h, 10.0 * s, 1.0 * s, palette.bar_track);
+
+                // 左侧 20x20 线性设备图标
+                draw_device_glyph(
+                    c,
+                    dev.kind,
+                    row_x + 10.0 * s,
+                    row_y + (row_h - 20.0 * s) * 0.5,
+                    20.0 * s,
+                    1.6,
+                    palette.text_primary,
+                );
+
+                // 中间三行文字：MetaLabel / DisplayName / StatusText
+                let tx = row_x + 40.0 * s;
+                let tw = 156.0 * s;
+                let meta = format!("{} · {}", dev.kind.label_zh(), dev.transport);
+                c.draw_text(
+                    &meta,
+                    tx,
+                    row_y + 8.0 * s,
+                    tw,
+                    16.0 * s,
+                    11.5 * s,
+                    TextWeight::Normal,
+                    TextAlign::Left,
+                    palette.text_secondary,
+                );
+                c.draw_text(
+                    dev.display_name(),
+                    tx,
+                    row_y + 26.0 * s,
+                    tw,
+                    20.0 * s,
+                    14.0 * s,
+                    TextWeight::Medium,
+                    TextAlign::Left,
+                    palette.text_primary,
+                );
+                let status = if !dev.connected {
+                    "待机"
+                } else if dev.stale {
+                    "已过期 · 上次读数待刷新"
+                } else if !dev.battery_band.is_empty() && dev.level.is_none() {
+                    "系统电量档位 · 非精确百分比"
+                } else if dev.charging {
+                    "已连接 · 充电中"
+                } else if dev.level.is_none() {
+                    "电量暂不可用"
+                } else {
+                    "已连接"
+                };
+                c.draw_text(
+                    status,
+                    tx,
+                    row_y + 48.0 * s,
+                    tw,
+                    16.0 * s,
+                    11.5 * s,
+                    TextWeight::Normal,
+                    TextAlign::Left,
+                    palette.text_secondary,
+                );
+
+                // 右侧：24pt SemiBold 百分比 + 56x4 渐变 MeterBar（Stale 时降低透明度）
+                let val_alpha = if dev.stale { 120u8 } else { 255u8 };
+                let pct_color = if dev.is_low_battery(opts.low_threshold) {
+                    palette.accent_low.with_alpha(val_alpha)
+                } else if dev.charging {
+                    palette.accent_charging.with_alpha(val_alpha)
+                } else {
+                    palette.text_primary.with_alpha(val_alpha)
+                };
+                c.draw_text(
+                    &dev.level_text(),
+                    row_x + row_w - 86.0 * s,
+                    row_y + 12.0 * s,
+                    76.0 * s,
+                    32.0 * s,
+                    22.0 * s,
+                    TextWeight::SemiBold,
+                    TextAlign::Right,
+                    pct_color,
+                );
+
+                let bar_w = 56.0 * s;
+                let bar_h = 4.0 * s;
+                let bar_x = row_x + row_w - bar_w - 10.0 * s;
+                let bar_y = row_y + 52.0 * s;
+                c.fill_round_rect(bar_x, bar_y, bar_w, bar_h, 2.0 * s, palette.bar_track);
+                if let Some(pct) = dev.level {
+                    let fill_w = (bar_w * (pct as f32 / 100.0)).max(bar_h);
+                    c.fill_round_rect_gradient(
+                        bar_x,
+                        bar_y,
+                        fill_w.min(bar_w),
+                        bar_h,
+                        2.0 * s,
+                        (0.0, 0.5),
+                        (1.0, 0.5),
+                        palette.accent,
+                        palette.accent2,
+                    );
+                }
+            }
+        }
+
+        // 底栏
+        c.draw_text(
+            "安静常驻，抬眼即见。",
+            21.0 * s,
+            hf - 30.0 * s,
+            wf - 42.0 * s,
+            20.0 * s,
+            11.5 * s,
+            TextWeight::Normal,
+            TextAlign::Left,
+            palette.text_secondary,
+        );
+    })
+}
+
+/// 1:1 复刻 MiniWindow.xaml：圆角 18 渐变底 + 2 列圆角 12 子卡片（图标 + 18pt 粗体数字 + 型号）。
+fn render_mini(
+    renderer: &SoftwareRenderer,
+    w: i32,
+    h: i32,
+    devices: &[&DeviceInfo],
+    palette: &ThemePalette,
+    opts: SurfaceRenderOptions,
+) -> windows::core::Result<DibSurface> {
+    let s = opts.scale;
+    renderer.render_to_dib(w, h, |c| {
+        let wf = w as f32;
+        let hf = h as f32;
+        c.fill_round_rect_gradient(
+            0.5,
+            0.5,
+            wf - 1.0,
+            hf - 1.0,
+            18.0 * s,
+            (0.1, 0.0),
+            (0.9, 1.0),
+            palette.bg_top,
+            palette.bg_bottom,
+        );
+        c.stroke_round_rect(0.5, 0.5, wf - 1.0, hf - 1.0, 18.0 * s, 1.0 * s, palette.border);
+
+        if devices.is_empty() {
+            c.draw_text(
+                "未选择显示设备",
+                10.0 * s,
+                0.0,
+                wf - 20.0 * s,
+                hf,
+                11.0 * s,
+                TextWeight::Normal,
+                TextAlign::Center,
+                palette.text_secondary,
+            );
+            return;
+        }
+
+        let cell_bg = if palette.is_light {
+            Color::rgba(15, 23, 42, 14)
+        } else {
+            Color::rgba(255, 255, 255, 16)
+        };
+        let shown = &devices[..devices.len().min(4)];
+        for (i, dev) in shown.iter().enumerate() {
+            let col = (i % 2) as f32;
+            let row = (i / 2) as f32;
+            let cx = (12.0 + col * 96.0 + 3.0) * s;
+            let cy = (10.0 + row * 66.0 + 3.0) * s;
+            let cw = 90.0 * s;
+            let ch = 60.0 * s;
+            c.fill_round_rect(cx, cy, cw, ch, 12.0 * s, cell_bg);
+
+            draw_device_glyph(
+                c,
+                dev.kind,
+                cx + 9.0 * s,
+                cy + 6.0 * s,
+                13.0 * s,
+                1.6,
+                palette.text_primary.with_alpha(170),
+            );
+
+            let pct_color = if dev.is_low_battery(opts.low_threshold) {
+                palette.accent_low
+            } else if dev.charging {
+                palette.accent_charging
+            } else {
+                palette.text_primary
+            };
+            let mini_txt = if !dev.connected {
+                "离线".to_string()
+            } else if dev.level.is_some() {
+                dev.level_text()
+            } else {
+                "未知".to_string()
+            };
+            c.draw_text(
+                &mini_txt,
+                cx + 9.0 * s,
+                cy + 20.0 * s,
+                cw - 18.0 * s,
+                22.0 * s,
+                17.5 * s,
+                TextWeight::Bold,
+                TextAlign::Left,
+                pct_color,
+            );
+            c.draw_text(
+                dev.display_name(),
+                cx + 9.0 * s,
+                cy + 43.0 * s,
+                cw - 18.0 * s,
+                13.0 * s,
+                9.5 * s,
+                TextWeight::SemiBold,
+                TextAlign::Left,
+                palette.text_secondary,
+            );
+        }
+    })
+}
+
+/// 1:1 复刻 ScreenEdgeWindow.cs：全透明底垂直三段电量环 + 环内图标 + 下方数字。
+fn render_edge(
+    renderer: &SoftwareRenderer,
+    w: i32,
+    h: i32,
+    devices: &[&DeviceInfo],
+    palette: &ThemePalette,
+    opts: SurfaceRenderOptions,
+) -> windows::core::Result<DibSurface> {
+    let s = opts.scale;
+    let fg = Color::rgb(0xF5, 0xF5, 0xF5);
+    renderer.render_to_dib(w, h, |c| {
+        if devices.is_empty() {
+            let cx = 24.0 * s;
+            let cy = 24.0 * s;
+            draw_battery_ring(c, cx, cy, 13.0 * s, None, fg, palette.ring_fill, opts.continuous_ring);
+            draw_device_glyph(c, DeviceKind::Mouse, cx - 8.5 * s, cy - 8.5 * s, 17.0 * s, 1.8, fg.with_alpha(180));
+            c.draw_text("—", 0.0, 40.0 * s, 48.0 * s, 16.0 * s, 11.0 * s, TextWeight::SemiBold, TextAlign::Center, fg.with_alpha(190));
+            return;
+        }
+        for (i, dev) in devices.iter().take(5).enumerate() {
+            let y0 = (4.0 + i as f32 * 60.0) * s;
+            let cx = 24.0 * s;
+            let cy = y0 + 20.0 * s;
+            let radius = 13.0 * s;
+            let accent = palette.battery_color(dev.level, dev.charging, opts.low_threshold);
+            draw_battery_ring(c, cx, cy, radius, dev.level, fg, accent, opts.continuous_ring);
+            let gsize = if dev.kind == DeviceKind::Headset {
+                radius * 1.3
+            } else {
+                radius * 1.55
+            };
+            draw_device_glyph(c, dev.kind, cx - gsize * 0.5, cy - gsize * 0.5, gsize, 1.8, fg);
+            let num_color = if dev.is_low_battery(opts.low_threshold) {
+                palette.accent_low
+            } else if dev.charging {
+                palette.accent_charging
+            } else {
+                fg
+            };
+            c.draw_text(
+                &dev.compact_level_text(),
+                0.0,
+                y0 + 40.0 * s,
+                48.0 * s,
+                16.0 * s,
+                11.0 * s,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                num_color,
+            );
+        }
+    })
+}

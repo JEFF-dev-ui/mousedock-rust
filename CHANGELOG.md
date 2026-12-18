@@ -1,0 +1,21 @@
+# Changelog
+
+## v2.0.0-alpha.2 (2026-12-18)
+
+### Highlights
+
+- **Modern Taskbar Capsule & Zero Click-Through**:
+  - Added unified rounded taskbar capsule (`capsule` default) adaptive to Windows 11 light/dark taskbar, featuring compact device glyphs, bold percentages, rounded battery meter bars, dividers, hover highlight, and `IDC_HAND` cursor.
+  - Added continuous non-zero alpha hit-guard across all 3 taskbar styles (`capsule`, `ring`, `card`) with `MA_NOACTIVATE` handling so clicks never fall through to `Shell_TrayWnd`.
+  - Added left-click & right-click quick menu anchored 4px above the capsule left edge with live peripheral status summary at the top and 220ms reopen debounce.
+- **Taskbar Stability & Z-Order Protection**:
+  - Split hidden host controller window and on-demand surface window, combined with `SetWinEventHook` (`EVENT_SYSTEM_FOREGROUND`, `EVENT_SYSTEM_CAPTUREEND`, `EVENT_OBJECT_REORDER`) to keep the taskbar capsule above `Shell_TrayWnd` on click while automatically yielding to fullscreen applications.
+- **Protocols & Native Settings UI**:
+  - Added native Win32 `SetupAPI` + `CfgMgr32` system Bluetooth battery (`DEVPKEY_Bluetooth_Battery`), `xinput1_4.dll` 4-level controller bands, `BatteryCache` stale fallback, and 6 high-frequency 2.4G HID protocols (COMPX 17B, VGN F1, AULA F75, RealTek/MCHOSE, Finalmouse, VGN Neon75).
+  - Added on-demand vector native Settings window, multi-device tray icons (up to 4), low/full battery notifications, Dock header quick buttons, and taskbar scroll zoom (50%–150%).
+- **CI/CD & Code Signing Policy**:
+  - Added transparent GitHub Actions CI & Release workflows, MIT `LICENSE`, and `CODE_SIGNING_POLICY.md` for SignPath Foundation compliance.
+
+## v2.0.0-alpha.1 (2026-12-17)
+
+- Initial pure Rust + Win32 + Direct2D software rendering workspace (`mousedock-core`, `mousedock-protocol`, `mousedock-hal`, `mousedock-render`, `mousedock-app`), zero-dependency COFF `RT_MANIFEST` (`asInvoker`, `PerMonitorV2`), native Win32 BLE GATT reader, 4 vector themes, and foundational HID protocols.

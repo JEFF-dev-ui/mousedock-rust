@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build & Test (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust GNU toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --verbose
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Verify embedded RT_MANIFEST resource
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path "target\release\MouseDock.exe"
+          $kb = [math]::Round((Get-Item $exe).Length / 1KB, 1)
+          Write-Host "Built MouseDock.exe ($kb KB)"
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class ManifestCheck {
+              [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+              public static extern IntPtr LoadLibraryExW(string path, IntPtr hFile, uint flags);
+              [DllImport("kernel32.dll", SetLastError=true)]
+              public static extern IntPtr FindResourceW(IntPtr hMod, IntPtr name, IntPtr type);
+              [DllImport("kernel32.dll")]
+              public static extern bool FreeLibrary(IntPtr hMod);
+          }
+          "@
+          $mod = [ManifestCheck]::LoadLibraryExW($exe.Path, [IntPtr]::Zero, 0x2)
+          if ($mod -eq [IntPtr]::Zero) { throw "Failed to load MouseDock.exe as datafile" }
+          $res = [ManifestCheck]::FindResourceW($mod, [IntPtr]1, [IntPtr]24)
+          [void][ManifestCheck]::FreeLibrary($mod)
+          if ($res -eq [IntPtr]::Zero) { throw "RT_MANIFEST (ID=1) missing from MouseDock.exe" }
+          Write-Host "Verified embedded RT_MANIFEST (ID=1)"
