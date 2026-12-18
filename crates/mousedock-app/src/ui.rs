@@ -10,7 +10,10 @@ use mousedock_core::{
     AppSettings, BatteryCache, DeviceInfo, SettingsStore, SurfaceMode, TaskbarStyle, ThemePalette,
 };
 use mousedock_render::d2d::SoftwareRenderer;
-use mousedock_render::surfaces::{dock_header_hit_test, DockHeaderAction, SurfaceRenderOptions};
+use mousedock_render::surfaces::{
+    dock_header_hit_test, taskbar_slot_from_x, DockHeaderAction, SurfaceRenderOptions,
+    TaskbarAnimState,
+};
 use mousedock_render::{disable_ime, surfaces, taskbar, tray_icon};
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -35,7 +38,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowRect,
-    IsWindow, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    IsWindow, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterDeviceNotificationW, RegisterWindowMessageW, SendMessageW, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu,
     TranslateMessage, UnregisterDeviceNotification, CS_DBLCLKS, CW_USEDEFAULT, DBT_DEVICEARRIVAL,
@@ -52,6 +55,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
+use crate::flyout_win::{self, FlyoutSnapshot, WM_FLYOUT_ACTION, WM_FLYOUT_CLOSED};
 use crate::settings_win::{self, SettingsSnapshot, WM_SETTINGS_CLOSED, WM_SETTINGS_CMD};
 
 const WM_TRAY_ICON: u32 = WM_APP + 1;
@@ -59,6 +63,7 @@ const WM_SCAN_DONE: u32 = WM_APP + 2;
 const WM_TASKBAR_ZORDER: u32 = WM_APP + 3;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_TASKBAR_ORDER: usize = 1001;
+const TIMER_CAPSULE_ANIM: usize = 1002;
 
 /// 全局记录隐藏控制窗句柄，供 WinEventHook 实时把任务栏点击/前台切换事件投递给 UI 线程。
 static GLOBAL_HOST_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -156,6 +161,8 @@ struct AppState {
     attach_denied_bar: Option<HWND>,
     win_event_hooks: Vec<HWINEVENTHOOK>,
     settings_hwnd: Option<HWND>,
+    flyout_hwnd: Option<HWND>,
+    last_flyout_closed: Option<Instant>,
     save_status: String,
     tray_slots: Vec<TraySlot>,
     dev_notify: Option<HDEVNOTIFY>,
@@ -169,9 +176,20 @@ struct AppState {
     surface_width: i32,
     last_taskbar_pos: Option<(i32, i32)>,
     taskbar_hovered: bool,
+    taskbar_pressed: bool,
+    hovered_slot: Option<usize>,
     tracking_mouse_leave: bool,
     menu_open: bool,
     last_menu_closed: Option<Instant>,
+    // 任务栏按需微动效状态（动画收敛且无充电设备时自动停表，保持 0% 闲置 CPU）
+    anim_hover_t: f32,
+    anim_press_t: f32,
+    anim_slot_pos: f32,
+    anim_slot_alpha: f32,
+    anim_appear_t: f32,
+    anim_charge_phase: f32,
+    anim_last_tick: Instant,
+    anim_timer_running: bool,
 }
 
 impl AppState {
@@ -208,6 +226,154 @@ impl AppState {
             Err(e) => self.save_status = format!("保存失败：{e}"),
         }
         self.sync_settings_window();
+        self.sync_flyout_window();
+    }
+
+    fn sync_flyout_window(&self) {
+        if let Some(fhwnd) = self.flyout_hwnd {
+            flyout_win::update_snapshot(
+                fhwnd,
+                FlyoutSnapshot {
+                    settings: self.settings.clone(),
+                    devices: self.devices.clone(),
+                },
+            );
+        }
+    }
+
+    fn toggle_flyout(&mut self, self_ptr: *mut AppState) {
+        if let Some(fhwnd) = self.flyout_hwnd {
+            flyout_win::begin_close(fhwnd);
+            return;
+        }
+        let recently_closed = self
+            .last_flyout_closed
+            .map(|t| t.elapsed() < Duration::from_millis(240))
+            .unwrap_or(false);
+        if recently_closed {
+            return;
+        }
+        let Some(shwnd) = self.surface_hwnd else {
+            self.show_context_menu(self_ptr, true);
+            return;
+        };
+        let mut anchor = RECT::default();
+        if unsafe { GetWindowRect(shwnd, &mut anchor) }.is_err() {
+            self.show_context_menu(self_ptr, true);
+            return;
+        }
+        let work = self.primary_work_area();
+        let snap = FlyoutSnapshot {
+            settings: self.settings.clone(),
+            devices: self.devices.clone(),
+        };
+        if let Some(fhwnd) = flyout_win::open_flyout(self.host_hwnd, anchor, work, snap) {
+            self.flyout_hwnd = Some(fhwnd);
+            self.ensure_anim_timer();
+        }
+    }
+
+    fn has_charging_visible_device(&self) -> bool {
+        self.devices
+            .iter()
+            .any(|d| d.is_display_eligible() && d.charging)
+    }
+
+    fn ensure_anim_timer(&mut self) {
+        if self.settings.resolved_surface_mode() != SurfaceMode::Taskbar
+            || self.settings.surface_hidden
+        {
+            self.stop_anim_timer();
+            return;
+        }
+        if !self.anim_timer_running {
+            self.anim_last_tick = Instant::now();
+            unsafe {
+                SetTimer(self.host_hwnd, TIMER_CAPSULE_ANIM, 16, None);
+            }
+            self.anim_timer_running = true;
+        }
+    }
+
+    fn stop_anim_timer(&mut self) {
+        if self.anim_timer_running {
+            unsafe {
+                let _ = KillTimer(self.host_hwnd, TIMER_CAPSULE_ANIM);
+            }
+            self.anim_timer_running = false;
+        }
+    }
+
+    fn step_capsule_animation(&mut self, self_ptr: *mut AppState) {
+        if self.settings.resolved_surface_mode() != SurfaceMode::Taskbar
+            || self.settings.surface_hidden
+            || self.surface_hwnd.is_none()
+        {
+            self.stop_anim_timer();
+            return;
+        }
+
+        let now = Instant::now();
+        let dt = (now - self.anim_last_tick).as_secs_f32().clamp(0.001, 0.05);
+        self.anim_last_tick = now;
+
+        let target_hover = if self.taskbar_hovered || self.menu_open || self.flyout_hwnd.is_some() {
+            1.0
+        } else {
+            0.0
+        };
+        let target_press = if self.taskbar_pressed { 1.0 } else { 0.0 };
+        let target_slot_alpha = if self.hovered_slot.is_some() { 1.0 } else { 0.0 };
+        let target_slot_pos = self.hovered_slot.map(|i| i as f32).unwrap_or(self.anim_slot_pos);
+
+        let approach = |cur: f32, tgt: f32, rate: f32| -> f32 {
+            let factor = 1.0 - (-rate * dt).exp();
+            let next = cur + (tgt - cur) * factor;
+            if (tgt - next).abs() < 0.006 {
+                tgt
+            } else {
+                next
+            }
+        };
+
+        let prev_hover = self.anim_hover_t;
+        let prev_press = self.anim_press_t;
+        let prev_slot_pos = self.anim_slot_pos;
+        let prev_slot_alpha = self.anim_slot_alpha;
+        let prev_appear = self.anim_appear_t;
+
+        self.anim_hover_t = approach(self.anim_hover_t, target_hover, 15.0);
+        self.anim_press_t = approach(self.anim_press_t, target_press, 26.0);
+        self.anim_slot_alpha = approach(self.anim_slot_alpha, target_slot_alpha, 16.0);
+        self.anim_slot_pos = approach(self.anim_slot_pos, target_slot_pos, 20.0);
+        self.anim_appear_t = (self.anim_appear_t + dt / 0.18).min(1.0);
+
+        let charging = self.has_charging_visible_device();
+        if charging {
+            self.anim_charge_phase = (self.anim_charge_phase + dt * 0.65).fract();
+        }
+
+        let changed = (self.anim_hover_t - prev_hover).abs() > 0.001
+            || (self.anim_press_t - prev_press).abs() > 0.001
+            || (self.anim_slot_pos - prev_slot_pos).abs() > 0.001
+            || (self.anim_slot_alpha - prev_slot_alpha).abs() > 0.001
+            || (self.anim_appear_t - prev_appear).abs() > 0.001
+            || charging;
+
+        if changed {
+            self.redraw_surface(self_ptr);
+        }
+
+        let settled = (self.anim_hover_t - target_hover).abs() < 0.001
+            && (self.anim_press_t - target_press).abs() < 0.001
+            && (self.anim_slot_alpha - target_slot_alpha).abs() < 0.001
+            && (self.anim_slot_pos - target_slot_pos).abs() < 0.001
+            && self.anim_appear_t >= 1.0
+            && !charging;
+
+        if settled {
+            self.stop_anim_timer();
+        }
     }
 
     fn sync_settings_window(&self) {
@@ -245,7 +411,14 @@ impl AppState {
         self.surface_taskbar_parent = None;
         self.last_taskbar_pos = None;
         self.taskbar_hovered = false;
+        self.taskbar_pressed = false;
+        self.hovered_slot = None;
         self.tracking_mouse_leave = false;
+        self.anim_hover_t = 0.0;
+        self.anim_press_t = 0.0;
+        self.anim_slot_alpha = 0.0;
+        self.anim_appear_t = 0.0;
+        self.stop_anim_timer();
     }
 
     /// 确保当前显示窗与模式匹配：
@@ -563,10 +736,15 @@ impl AppState {
         } else {
             None
         };
+        let was_created = self.surface_hwnd.is_none();
         let Some(shwnd) = self.ensure_surface_window(self_ptr, mode, taskbar_geo.map(|g| g.hwnd))
         else {
             return;
         };
+        if was_created && mode == SurfaceMode::Taskbar {
+            self.anim_appear_t = 0.15;
+            self.ensure_anim_timer();
+        }
 
         let ref_hwnd = taskbar_geo.map(|g| g.hwnd).unwrap_or(shwnd);
         let scale = self.dpi_scale(ref_hwnd);
@@ -576,7 +754,13 @@ impl AppState {
             low_threshold: self.settings.low_battery_warn,
             scale,
             taskbar_style: self.settings.resolved_taskbar_style(),
-            taskbar_hovered: self.taskbar_hovered || self.menu_open,
+            taskbar_anim: TaskbarAnimState {
+                hover_t: self.anim_hover_t,
+                press_t: self.anim_press_t,
+                slot_pos: self.anim_slot_pos,
+                slot_alpha: self.anim_slot_alpha,
+                charge_phase: self.anim_charge_phase,
+            },
             continuous_ring: self.settings.continuous_battery_ring,
             taskbar_light_theme: is_system_light_taskbar(),
             taskbar_size_percent: self.settings.taskbar_size_percent as f32,
@@ -595,7 +779,14 @@ impl AppState {
             self.last_taskbar_pos = Some((screen_x, screen_y));
         }
 
-        let alpha = (self.settings.opacity.clamp(0.4, 1.0) * 255.0).round() as u8;
+        let base_alpha = self.settings.opacity.clamp(0.4, 1.0) as f32;
+        let appear_mul = if mode == SurfaceMode::Taskbar {
+            let t = self.anim_appear_t.clamp(0.0, 1.0);
+            1.0 - (1.0 - t).powi(3)
+        } else {
+            1.0
+        };
+        let alpha = (base_alpha * appear_mul * 255.0).round().clamp(1.0, 255.0) as u8;
         if dib.present_to_layered_window(shwnd, px, py, alpha).is_ok() {
             unsafe {
                 let _ = ShowWindow(shwnd, SW_SHOWNOACTIVATE);
@@ -861,6 +1052,7 @@ impl AppState {
 
             self.menu_open = true;
             if anchor_above_surface {
+                self.anim_hover_t = 1.0;
                 self.redraw_surface(self_ptr);
             }
             let _ = SetForegroundWindow(self.host_hwnd);
@@ -877,7 +1069,7 @@ impl AppState {
             self.menu_open = false;
             self.last_menu_closed = Some(Instant::now());
 
-            // 菜单关闭后同步检测鼠标是否仍在胶囊内，并立即确保任务栏 Z-order 稳定
+            // 菜单关闭后同步检测鼠标是否仍在胶囊内，平滑回落高亮并确保 Z-order 稳定
             if anchor_above_surface {
                 if let Some(shwnd) = self.surface_hwnd {
                     let mut cur = POINT::default();
@@ -889,10 +1081,14 @@ impl AppState {
                         && cur.y >= r.top
                         && cur.y < r.bottom;
                     self.taskbar_hovered = inside;
+                    if !inside {
+                        self.hovered_slot = None;
+                    }
                 } else {
                     self.taskbar_hovered = false;
+                    self.hovered_slot = None;
                 }
-                self.redraw_surface(self_ptr);
+                self.ensure_anim_timer();
                 self.enforce_taskbar_zorder_now();
             }
         }
@@ -910,6 +1106,25 @@ impl AppState {
                 .disabled_recognition_device_ids
                 .iter()
                 .any(|id| id.eq_ignore_ascii_case(&dev.id));
+        }
+    }
+
+    fn handle_flyout_action(&mut self, self_ptr: *mut AppState, code: usize) {
+        use flyout_win::*;
+        match code {
+            FLY_ACT_REFRESH => self.request_scan(),
+            FLY_ACT_SETTINGS => self.open_settings(),
+            FLY_ACT_MORE_MENU => self.show_context_menu(self_ptr, true),
+            FLY_ACT_STYLE_CAPSULE => self.handle_command(self_ptr, CMD_STYLE_CAPSULE),
+            FLY_ACT_STYLE_RING => self.handle_command(self_ptr, CMD_STYLE_RING),
+            FLY_ACT_STYLE_CARD => self.handle_command(self_ptr, CMD_STYLE_CARD),
+            FLY_ACT_THEME_DUSK => self.handle_command(self_ptr, CMD_THEME_DUSK),
+            FLY_ACT_THEME_MINT => self.handle_command(self_ptr, CMD_THEME_MINT),
+            FLY_ACT_THEME_CLOUD => self.handle_command(self_ptr, CMD_THEME_CLOUD),
+            FLY_ACT_THEME_FROST => self.handle_command(self_ptr, CMD_THEME_FROST),
+            FLY_ACT_SWITCH_DOCK => self.handle_command(self_ptr, CMD_MODE_DOCK),
+            FLY_ACT_EXIT => self.handle_command(self_ptr, CMD_EXIT),
+            _ => {}
         }
     }
 
@@ -1106,6 +1321,9 @@ impl AppState {
             CMD_EXIT => {
                 self.destroy_surface();
                 unsafe {
+                    if let Some(fhwnd) = self.flyout_hwnd.take() {
+                        let _ = DestroyWindow(fhwnd);
+                    }
                     if let Some(shwnd) = self.settings_hwnd.take() {
                         let _ = DestroyWindow(shwnd);
                     }
@@ -1153,6 +1371,9 @@ impl AppState {
         }
         self.destroy_surface();
         unsafe {
+            if let Some(fhwnd) = self.flyout_hwnd.take() {
+                let _ = DestroyWindow(fhwnd);
+            }
             if let Some(shwnd) = self.settings_hwnd.take() {
                 let _ = DestroyWindow(shwnd);
             }
@@ -1281,6 +1502,8 @@ pub fn run(store: SettingsStore) -> Result<(), String> {
         attach_denied_bar: None,
         win_event_hooks,
         settings_hwnd: None,
+        flyout_hwnd: None,
+        last_flyout_closed: None,
         save_status: String::new(),
         tray_slots: Vec::new(),
         dev_notify,
@@ -1294,9 +1517,19 @@ pub fn run(store: SettingsStore) -> Result<(), String> {
         surface_width: 0,
         last_taskbar_pos: None,
         taskbar_hovered: false,
+        taskbar_pressed: false,
+        hovered_slot: None,
         tracking_mouse_leave: false,
         menu_open: false,
         last_menu_closed: None,
+        anim_hover_t: 0.0,
+        anim_press_t: 0.0,
+        anim_slot_pos: 0.0,
+        anim_slot_alpha: 0.0,
+        anim_appear_t: 0.0,
+        anim_charge_phase: 0.0,
+        anim_last_tick: Instant::now(),
+        anim_timer_running: false,
     });
 
     let state_ptr = Box::into_raw(state);
@@ -1391,6 +1624,21 @@ unsafe extern "system" fn host_wnd_proc(
                 state.update_trays();
                 state.redraw_surface(ptr);
                 state.sync_settings_window();
+                state.sync_flyout_window();
+                if state.has_charging_visible_device() {
+                    state.ensure_anim_timer();
+                }
+                return LRESULT(0);
+            }
+            WM_FLYOUT_CLOSED => {
+                state.flyout_hwnd = None;
+                state.last_flyout_closed = Some(Instant::now());
+                state.ensure_anim_timer();
+                state.enforce_taskbar_zorder_now();
+                return LRESULT(0);
+            }
+            WM_FLYOUT_ACTION => {
+                state.handle_flyout_action(ptr, wparam.0);
                 return LRESULT(0);
             }
             WM_SETTINGS_CLOSED => {
@@ -1445,6 +1693,10 @@ unsafe extern "system" fn host_wnd_proc(
                 state.maintain_taskbar_attachment(ptr);
                 return LRESULT(0);
             }
+            WM_TIMER if wparam.0 == TIMER_CAPSULE_ANIM => {
+                state.step_capsule_animation(ptr);
+                return LRESULT(0);
+            }
             WM_DESTROY => {
                 state.cleanup();
                 PostQuitMessage(0);
@@ -1494,22 +1746,44 @@ unsafe extern "system" fn surface_wnd_proc(
                             state.tracking_mouse_leave = true;
                         }
                     }
-                    if !state.taskbar_hovered {
-                        state.taskbar_hovered = true;
-                        state.redraw_surface(ptr);
+                    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let slot = taskbar_slot_from_x(
+                        x,
+                        state.visible_devices().len(),
+                        state.settings.resolved_taskbar_style(),
+                        state.dpi_scale(hwnd),
+                        state.settings.taskbar_size_percent as f32,
+                    );
+                    let first_hover = !state.taskbar_hovered;
+                    if first_hover {
+                        if let Some(s_idx) = slot {
+                            state.anim_slot_pos = s_idx as f32;
+                        }
+                    }
+                    let slot_changed = slot != state.hovered_slot;
+                    state.taskbar_hovered = true;
+                    state.hovered_slot = slot;
+                    if first_hover || slot_changed {
+                        state.ensure_anim_timer();
                     }
                 }
                 return LRESULT(0);
             }
             WM_MOUSELEAVE => {
                 state.tracking_mouse_leave = false;
-                if state.taskbar_hovered {
-                    state.taskbar_hovered = false;
-                    state.redraw_surface(ptr);
+                let changed = state.taskbar_hovered || state.taskbar_pressed || state.hovered_slot.is_some();
+                state.taskbar_hovered = false;
+                state.taskbar_pressed = false;
+                state.hovered_slot = None;
+                if changed {
+                    state.ensure_anim_timer();
                 }
                 return LRESULT(0);
             }
             WM_RBUTTONUP => {
+                if let Some(fhwnd) = state.flyout_hwnd {
+                    flyout_win::begin_close(fhwnd);
+                }
                 let anchor = state.settings.resolved_surface_mode() == SurfaceMode::Taskbar;
                 state.show_context_menu(ptr, anchor);
                 return LRESULT(0);
@@ -1523,19 +1797,17 @@ unsafe extern "system" fn surface_wnd_proc(
             }
             WM_LBUTTONUP => {
                 if state.settings.resolved_surface_mode() == SurfaceMode::Taskbar {
-                    let recently_closed = state
-                        .last_menu_closed
-                        .map(|t| t.elapsed() < Duration::from_millis(220))
-                        .unwrap_or(false);
-                    if !recently_closed {
-                        state.show_context_menu(ptr, true);
-                    }
+                    state.taskbar_pressed = false;
+                    state.ensure_anim_timer();
+                    state.toggle_flyout(ptr);
                     return LRESULT(0);
                 }
             }
             WM_LBUTTONDOWN => {
                 let mode = state.settings.resolved_surface_mode();
                 if mode == SurfaceMode::Taskbar {
+                    state.taskbar_pressed = true;
+                    state.ensure_anim_timer();
                     return LRESULT(0);
                 }
                 if mode == SurfaceMode::Dock {

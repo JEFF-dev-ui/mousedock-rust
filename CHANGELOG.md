@@ -4,6 +4,9 @@
 
 ### Highlights
 
+- **Smooth Taskbar Micro-Animations & Slide-Up Vector Flyout**:
+  - Added on-demand 60fps damped animations for the taskbar capsule (timer automatically stops once settled for 0% idle CPU): smooth hover fade, sliding per-device slot highlight pill, left-click press bounce, appear fade-in, and charging shimmer/pulse.
+  - Replaced left-click plain menu with an on-demand native Direct2D **Flyout Panel** featuring a 210ms cubic ease-out slide-up fade-in (`14px -> 0px`) and 140ms quadratic ease-in slide-down fade-out (window destroyed on close for zero idle RAM). Includes interactive device cards, 1-click taskbar style toggles, 4 theme swatches, refresh, settings, and quick mode switching; right-click still opens the full Win32 context menu.
 - **Modern Taskbar Capsule & Zero Click-Through**:
   - Added unified rounded taskbar capsule (`capsule` default) adaptive to Windows 11 light/dark taskbar, featuring compact device glyphs, bold percentages, rounded battery meter bars, dividers, hover highlight, and `IDC_HAND` cursor.
   - Added continuous non-zero alpha hit-guard across all 3 taskbar styles (`capsule`, `ring`, `card`) with `MA_NOACTIVATE` handling so clicks never fall through to `Shell_TrayWnd`.

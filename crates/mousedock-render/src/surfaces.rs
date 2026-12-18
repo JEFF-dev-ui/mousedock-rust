@@ -4,16 +4,81 @@ use mousedock_core::{DeviceInfo, DeviceKind, SurfaceMode, TaskbarStyle, ThemePal
 use crate::d2d::{DibSurface, SoftwareRenderer, TextAlign, TextWeight};
 use crate::glyphs::{draw_battery_ring, draw_device_glyph};
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TaskbarAnimState {
+    /// 胶囊悬停平滑过渡进度 `0.0..=1.0`。
+    pub hover_t: f32,
+    /// 左键按压微回弹进度 `0.0..=1.0`。
+    pub press_t: f32,
+    /// 滑动槽位高光索引（在设备槽位间平滑插值跟随鼠标）。
+    pub slot_pos: f32,
+    /// 槽位高光透明度 `0.0..=1.0`。
+    pub slot_alpha: f32,
+    /// 充电流光相位 `0.0..1.0`。
+    pub charge_phase: f32,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct SurfaceRenderOptions {
     pub low_threshold: u8,
     pub scale: f32,
     pub taskbar_style: TaskbarStyle,
-    pub taskbar_hovered: bool,
+    pub taskbar_anim: TaskbarAnimState,
     pub continuous_ring: bool,
     pub taskbar_light_theme: bool,
     pub taskbar_size_percent: f32,
     pub always_on_top: bool,
+}
+
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    let t = t.clamp(0.0, 1.0);
+    (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
+}
+
+fn lerp_color(a: Color, b: Color, t: f32) -> Color {
+    Color::rgba(
+        lerp_u8(a.r, b.r, t),
+        lerp_u8(a.g, b.g, t),
+        lerp_u8(a.b, b.b, t),
+        lerp_u8(a.a, b.a, t),
+    )
+}
+
+/// 根据鼠标在任务栏胶囊中的 X 像素坐标计算命中的设备槽位索引（用于滑动高光跟随）。
+pub fn taskbar_slot_from_x(
+    x: i32,
+    device_count: usize,
+    style: TaskbarStyle,
+    scale: f32,
+    size_percent: f32,
+) -> Option<usize> {
+    let shown = device_count.clamp(1, 4);
+    let s = scale * (size_percent.clamp(50.0, 150.0) / 100.0);
+    let xf = x as f32;
+    let idx = match style {
+        TaskbarStyle::Capsule => {
+            let start = 8.0 * s;
+            let stride = 61.0 * s;
+            ((xf - start) / stride).floor() as isize
+        }
+        TaskbarStyle::Card => {
+            let start = 5.0 * s;
+            let stride = 72.0 * s;
+            ((xf - start) / stride).floor() as isize
+        }
+        TaskbarStyle::Ring => {
+            let start = 6.0 * s;
+            let stride = 74.0 * s;
+            ((xf - start) / stride).floor() as isize
+        }
+    };
+    if idx < 0 {
+        Some(0)
+    } else if (idx as usize) >= shown {
+        Some(shown - 1)
+    } else {
+        Some(idx as usize)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,7 +198,9 @@ fn render_taskbar(
     } else {
         Color::rgb(244, 246, 250)
     };
-    let hovered = opts.taskbar_hovered;
+    let anim = opts.taskbar_anim;
+    let hover_t = anim.hover_t.clamp(0.0, 1.0);
+    let press_t = anim.press_t.clamp(0.0, 1.0);
 
     renderer.render_to_dib(w, h, |c| {
         let wf = w as f32;
@@ -150,52 +217,79 @@ fn render_taskbar(
 
         match opts.taskbar_style {
             TaskbarStyle::Capsule => {
-                // 一体化现代任务栏胶囊：清晰圆角范围 + 悬停高亮 + 设备图标 + 百分比 + 电量条
-                let pad = 2.0 * s;
+                // 一体化现代任务栏胶囊：平滑悬停渐变 + 滑动槽位高光 + 按压微回弹 + 充电流光
+                let inset = press_t * 0.85 * s;
+                let pad = 2.0 * s + inset;
                 let cx0 = pad;
                 let cy0 = pad;
                 let cw = (wf - pad * 2.0).max(1.0);
                 let ch = (hf - pad * 2.0).max(1.0);
-                let radius = 10.0 * s;
+                let radius = (10.0 * s - inset * 0.5).max(4.0);
 
-                let (bg, border, sep_color, track_color) = if opts.taskbar_light_theme {
-                    if hovered {
+                let (bg_n, bg_h, bd_n, bd_h, sep_color, track_color, slot_hl_color) =
+                    if opts.taskbar_light_theme {
                         (
-                            Color::rgba(255, 255, 255, 238),
-                            Color::rgba(15, 23, 42, 62),
-                            Color::rgba(15, 23, 42, 34),
-                            Color::rgba(15, 23, 42, 30),
+                            Color::rgba(255, 255, 255, 192),
+                            Color::rgba(255, 255, 255, 240),
+                            Color::rgba(15, 23, 42, 32),
+                            Color::rgba(15, 23, 42, 68),
+                            Color::rgba(15, 23, 42, 26),
+                            Color::rgba(15, 23, 42, 26),
+                            Color::rgba(15, 23, 42, 16),
                         )
                     } else {
                         (
-                            Color::rgba(255, 255, 255, 192),
-                            Color::rgba(15, 23, 42, 32),
-                            Color::rgba(15, 23, 42, 24),
-                            Color::rgba(15, 23, 42, 24),
+                            Color::rgba(28, 32, 40, 182),
+                            Color::rgba(46, 52, 66, 228),
+                            Color::rgba(255, 255, 255, 40),
+                            Color::rgba(255, 255, 255, 86),
+                            Color::rgba(255, 255, 255, 30),
+                            Color::rgba(255, 255, 255, 32),
+                            Color::rgba(255, 255, 255, 24),
                         )
-                    }
-                } else if hovered {
-                    (
-                        Color::rgba(44, 50, 62, 224),
-                        Color::rgba(255, 255, 255, 82),
-                        Color::rgba(255, 255, 255, 42),
-                        Color::rgba(255, 255, 255, 38),
-                    )
-                } else {
-                    (
-                        Color::rgba(28, 32, 40, 182),
-                        Color::rgba(255, 255, 255, 40),
-                        Color::rgba(255, 255, 255, 28),
-                        Color::rgba(255, 255, 255, 30),
-                    )
-                };
+                    };
+
+                let bg = lerp_color(bg_n, bg_h, hover_t);
+                let mut border = lerp_color(bd_n, bd_h, hover_t);
+                if press_t > 0.01 {
+                    border = lerp_color(border, palette.accent.with_alpha(190), press_t * 0.7);
+                }
 
                 c.fill_round_rect(cx0, cy0, cw, ch, radius, bg);
-                c.stroke_round_rect(cx0 + 0.5, cy0 + 0.5, cw - 1.0, ch - 1.0, radius, 1.0 * s, border);
+                c.stroke_round_rect(
+                    cx0 + 0.5,
+                    cy0 + 0.5,
+                    cw - 1.0,
+                    ch - 1.0,
+                    radius,
+                    1.0 * s,
+                    border,
+                );
 
                 let inner_left = cx0 + 6.0 * s;
                 let item_w = 56.0 * s;
                 let sep_w = 5.0 * s;
+
+                // 滑动槽位高光块（鼠标在不同设备格之间移动时丝滑跟随）
+                if anim.slot_alpha > 0.01 {
+                    let max_idx = devices.len().clamp(1, 4).saturating_sub(1) as f32;
+                    let clamped_slot = anim.slot_pos.clamp(0.0, max_idx);
+                    let hl_x = inner_left + clamped_slot * (item_w + sep_w) - 2.0 * s;
+                    let hl_y = cy0 + 2.5 * s;
+                    let hl_w = item_w + 4.0 * s;
+                    let hl_h = (ch - 5.0 * s).max(1.0);
+                    let hl_alpha = (slot_hl_color.a as f32 * anim.slot_alpha.clamp(0.0, 1.0)).round() as u8;
+                    if hl_alpha > 0 {
+                        c.fill_round_rect(
+                            hl_x,
+                            hl_y,
+                            hl_w,
+                            hl_h,
+                            7.5 * s,
+                            slot_hl_color.with_alpha(hl_alpha),
+                        );
+                    }
+                }
 
                 if devices.is_empty() {
                     let gx = inner_left + 2.0 * s;
@@ -250,16 +344,19 @@ fn render_taskbar(
                         fg_dev
                     };
 
-                    // 左侧 15x15 线性矢量设备图标（充电时右上角显示高亮指示点）
+                    // 左侧 15x15 线性矢量设备图标（充电时右上角呼吸高光点）
                     let gx = ix + 1.5 * s;
                     let gy = cy0 + (ch - 15.0 * s) * 0.5;
                     draw_device_glyph(c, dev.kind, gx, gy, 15.0 * s, 1.9, fg_dev);
                     if dev.charging {
+                        let pulse = 0.6 + 0.4 * (anim.charge_phase * std::f32::consts::TAU).sin();
                         c.fill_circle(
                             gx + 14.0 * s,
                             gy + 2.2 * s,
-                            2.2 * s,
-                            palette.accent_charging.with_alpha(opacity),
+                            (2.0 + 0.45 * pulse) * s,
+                            palette
+                                .accent_charging
+                                .with_alpha((opacity as f32 * pulse).round() as u8),
                         );
                     }
 
@@ -283,42 +380,61 @@ fn render_taskbar(
                         num_color,
                     );
 
-                    // 右侧下方：30x3 精致圆角电量进度条
+                    // 右侧下方：30x3 精致圆角电量进度条（充电时自带平滑流光）
                     let bar_x = ix + 21.0 * s;
                     let bar_y = cy0 + ch - 8.2 * s;
                     let bar_w = 30.0 * s;
                     let bar_h = 3.0 * s;
                     c.fill_round_rect(bar_x, bar_y, bar_w, bar_h, bar_h * 0.5, track_color);
                     if let Some(lvl) = dev.level {
-                        let fill_w = (bar_w * (lvl.min(100) as f32 / 100.0)).max(bar_h);
+                        let fill_w = (bar_w * (lvl.min(100) as f32 / 100.0)).max(bar_h).min(bar_w);
                         c.fill_round_rect(
                             bar_x,
                             bar_y,
-                            fill_w.min(bar_w),
+                            fill_w,
                             bar_h,
                             bar_h * 0.5,
                             accent,
                         );
+                        if dev.charging && fill_w > 8.0 * s {
+                            let sheen_w = (fill_w * 0.36).clamp(5.0 * s, 11.0 * s);
+                            let sx = bar_x + (fill_w - sheen_w).max(0.0) * anim.charge_phase;
+                            c.fill_round_rect(
+                                sx,
+                                bar_y,
+                                sheen_w,
+                                bar_h,
+                                bar_h * 0.5,
+                                Color::rgba(255, 255, 255, 145),
+                            );
+                        }
                     }
                 }
             }
             TaskbarStyle::Card => {
-                // 独立微卡片样式：悬停高亮 + 外层已做连续防穿透底框
-                let (card_bg, card_border) = if opts.taskbar_light_theme {
-                    if hovered {
-                        (Color::rgba(255, 255, 255, 232), Color::rgba(15, 23, 42, 54))
-                    } else {
-                        (Color::rgba(255, 255, 255, 178), Color::rgba(15, 23, 42, 28))
-                    }
-                } else if hovered {
-                    (Color::rgba(36, 42, 52, 210), Color::rgba(255, 255, 255, 76))
+                // 独立微卡片样式：平滑悬停高亮 + 按压微缩 + 连续防穿透底框
+                let (bg_n, bg_h, bd_n, bd_h) = if opts.taskbar_light_theme {
+                    (
+                        Color::rgba(255, 255, 255, 178),
+                        Color::rgba(255, 255, 255, 236),
+                        Color::rgba(15, 23, 42, 28),
+                        Color::rgba(15, 23, 42, 60),
+                    )
                 } else {
-                    (Color::rgba(0x14, 0x16, 0x1C, 150), Color::rgba(255, 255, 255, 44))
+                    (
+                        Color::rgba(0x14, 0x16, 0x1C, 150),
+                        Color::rgba(38, 44, 56, 215),
+                        Color::rgba(255, 255, 255, 44),
+                        Color::rgba(255, 255, 255, 82),
+                    )
                 };
+                let card_bg = lerp_color(bg_n, bg_h, hover_t);
+                let card_border = lerp_color(bd_n, bd_h, hover_t);
+                let inset = press_t * 0.7 * s;
 
                 if devices.is_empty() {
-                    c.fill_round_rect(4.0 * s, 2.0 * s, wf - 8.0 * s, hf - 4.0 * s, 8.0 * s, card_bg);
-                    c.stroke_round_rect(4.0 * s, 2.0 * s, wf - 8.0 * s, hf - 4.0 * s, 8.0 * s, 1.0 * s, card_border);
+                    c.fill_round_rect(4.0 * s + inset, 2.0 * s + inset, wf - 8.0 * s - inset * 2.0, hf - 4.0 * s - inset * 2.0, 8.0 * s, card_bg);
+                    c.stroke_round_rect(4.0 * s + inset, 2.0 * s + inset, wf - 8.0 * s - inset * 2.0, hf - 4.0 * s - inset * 2.0, 8.0 * s, 1.0 * s, card_border);
                     draw_device_glyph(c, DeviceKind::Mouse, 12.0 * s, 10.5 * s, 17.0 * s, 2.0, fg.with_alpha(170));
                     c.draw_text("—", 32.0 * s, 0.0, 34.0 * s, hf, 13.0 * s, TextWeight::Bold, TextAlign::Center, fg.with_alpha(180));
                     return;
@@ -334,10 +450,10 @@ fn render_taskbar(
                     } else {
                         fg_dev
                     };
-                    let x0 = (5.0 + i as f32 * 72.0) * s;
-                    let cw = 66.0 * s;
-                    let ch = hf - 4.0 * s;
-                    let y0 = 2.0 * s;
+                    let x0 = (5.0 + i as f32 * 72.0) * s + inset;
+                    let cw = 66.0 * s - inset * 2.0;
+                    let ch = hf - 4.0 * s - inset * 2.0;
+                    let y0 = 2.0 * s + inset;
                     c.fill_round_rect(x0, y0, cw, ch, 8.0 * s, card_bg);
                     c.stroke_round_rect(x0, y0, cw, ch, 8.0 * s, 1.0 * s, card_border);
                     draw_device_glyph(c, dev.kind, x0 + 7.0 * s, y0 + (ch - 17.0 * s) * 0.5, 17.0 * s, 2.0, fg_dev);
@@ -355,19 +471,26 @@ fn render_taskbar(
                 }
             }
             TaskbarStyle::Ring => {
-                // 环内数字样式：自带轻盈圆角点击范围底框，悬停时亮起 Win11 胶囊反馈，杜绝点穿任务栏
-                let pad = 2.0 * s;
-                let (bg, border) = if opts.taskbar_light_theme {
-                    if hovered {
-                        (Color::rgba(255, 255, 255, 212), Color::rgba(15, 23, 42, 48))
-                    } else {
-                        (Color::rgba(15, 23, 42, 14), Color::rgba(15, 23, 42, 22))
-                    }
-                } else if hovered {
-                    (Color::rgba(255, 255, 255, 36), Color::rgba(255, 255, 255, 72))
+                // 环内数字样式：平滑悬停胶囊渐变底框 + 完整防穿透范围
+                let inset = press_t * 0.7 * s;
+                let pad = 2.0 * s + inset;
+                let (bg_n, bg_h, bd_n, bd_h) = if opts.taskbar_light_theme {
+                    (
+                        Color::rgba(15, 23, 42, 14),
+                        Color::rgba(255, 255, 255, 218),
+                        Color::rgba(15, 23, 42, 22),
+                        Color::rgba(15, 23, 42, 54),
+                    )
                 } else {
-                    (Color::rgba(255, 255, 255, 16), Color::rgba(255, 255, 255, 26))
+                    (
+                        Color::rgba(255, 255, 255, 16),
+                        Color::rgba(255, 255, 255, 42),
+                        Color::rgba(255, 255, 255, 26),
+                        Color::rgba(255, 255, 255, 76),
+                    )
                 };
+                let bg = lerp_color(bg_n, bg_h, hover_t);
+                let border = lerp_color(bd_n, bd_h, hover_t);
                 c.fill_round_rect(pad, pad, wf - pad * 2.0, hf - pad * 2.0, 9.0 * s, bg);
                 c.stroke_round_rect(pad + 0.5, pad + 0.5, wf - pad * 2.0 - 1.0, hf - pad * 2.0 - 1.0, 9.0 * s, 1.0 * s, border);
 

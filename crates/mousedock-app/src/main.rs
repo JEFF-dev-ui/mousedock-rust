@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cli;
+mod flyout_win;
 mod settings_win;
 mod single_instance;
 mod ui;

@@ -1,0 +1,543 @@
+use mousedock_core::theme::Color;
+use mousedock_core::{DeviceInfo, TaskbarStyle, ThemePalette};
+
+use crate::d2d::{DibSurface, SoftwareRenderer, TextAlign, TextWeight};
+use crate::glyphs::draw_device_glyph;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlyoutAction {
+    Refresh,
+    OpenSettings,
+    OpenMoreMenu,
+    StyleCapsule,
+    StyleRing,
+    StyleCard,
+    ThemeDusk,
+    ThemeMint,
+    ThemeCloud,
+    ThemeFrost,
+    SwitchToDock,
+    ExitApp,
+    DeviceRow(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FlyoutHitZone {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub action: FlyoutAction,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FlyoutRenderOptions {
+    pub scale: f32,
+    pub low_threshold: u8,
+    pub taskbar_style: TaskbarStyle,
+    pub hovered: Option<FlyoutAction>,
+    pub charge_phase: f32,
+}
+
+pub fn compute_flyout_size(devices: &[&DeviceInfo], scale: f32) -> (i32, i32) {
+    let shown = devices.len().min(6);
+    let rows_h = if shown == 0 {
+        56.0
+    } else {
+        shown as f32 * 64.0
+    };
+    // 顶部栏 42 + 列表 + 分隔线 10 + 底部两行控制栏 74 + 边距 14
+    let w = 312.0;
+    let h = 42.0 + rows_h + 10.0 + 74.0 + 12.0;
+    ((w * scale).round() as i32, (h * scale).round() as i32)
+}
+
+/// 渲染左键点击任务栏胶囊弹出的现代纯矢量浮层面板，并返回全部可点击热区。
+pub fn render_flyout(
+    renderer: &SoftwareRenderer,
+    devices: &[&DeviceInfo],
+    palette: &ThemePalette,
+    opts: FlyoutRenderOptions,
+) -> windows::core::Result<(DibSurface, Vec<FlyoutHitZone>)> {
+    let s = opts.scale;
+    let (w, h) = compute_flyout_size(devices, s);
+    let mut hits = Vec::with_capacity(20);
+
+    let dib = renderer.render_to_dib(w, h, |c| {
+        let wf = w as f32;
+        let hf = h as f32;
+
+        // 外层柔和微阴影边框 + 渐变圆角主面板
+        c.fill_round_rect_gradient(
+            1.0,
+            1.0,
+            wf - 2.0,
+            hf - 2.0,
+            14.0 * s,
+            (0.08, 0.0),
+            (0.92, 1.0),
+            palette.bg_top,
+            palette.bg_bottom,
+        );
+        c.stroke_round_rect(
+            1.0,
+            1.0,
+            wf - 2.0,
+            hf - 2.0,
+            14.0 * s,
+            1.0 * s,
+            palette.border,
+        );
+
+        let pad = 14.0 * s;
+        let hover_fill = if palette.is_light {
+            Color::rgba(15, 23, 42, 18)
+        } else {
+            Color::rgba(255, 255, 255, 24)
+        };
+        let card_bg = if palette.is_light {
+            Color::rgba(15, 23, 42, 10)
+        } else {
+            Color::rgba(255, 255, 255, 13)
+        };
+        let card_hover_bg = if palette.is_light {
+            Color::rgba(15, 23, 42, 20)
+        } else {
+            Color::rgba(255, 255, 255, 25)
+        };
+
+        // ── 顶部标题栏 ──
+        let top_y = 11.0 * s;
+        c.fill_round_rect_gradient(
+            pad,
+            top_y + 4.0 * s,
+            13.0 * s,
+            13.0 * s,
+            4.5 * s,
+            (0.0, 0.0),
+            (1.0, 1.0),
+            palette.accent,
+            palette.accent2,
+        );
+        c.draw_text(
+            "MouseDock",
+            pad + 19.0 * s,
+            top_y,
+            96.0 * s,
+            21.0 * s,
+            13.5 * s,
+            TextWeight::SemiBold,
+            TextAlign::Left,
+            palette.text_primary,
+        );
+
+        // 设备数量小徽章
+        let count_txt = if devices.is_empty() {
+            "等待连接".to_string()
+        } else {
+            format!("{} 台外设", devices.len())
+        };
+        let badge_x = pad + 106.0 * s;
+        c.fill_round_rect(badge_x, top_y + 2.5 * s, 56.0 * s, 16.0 * s, 8.0 * s, card_bg);
+        c.draw_text(
+            &count_txt,
+            badge_x,
+            top_y + 2.0 * s,
+            56.0 * s,
+            17.0 * s,
+            9.5 * s,
+            TextWeight::Medium,
+            TextAlign::Center,
+            palette.text_secondary,
+        );
+
+        // 右上角 3 个矢量图标按钮：刷新 / 设置 / 更多菜单
+        let btn_s = 24.0 * s;
+        let btn_gap = 4.0 * s;
+        let header_btns = [
+            (FlyoutAction::Refresh, 0),
+            (FlyoutAction::OpenSettings, 1),
+            (FlyoutAction::OpenMoreMenu, 2),
+        ];
+        for (act, idx) in header_btns {
+            let rev = (3 - idx) as f32;
+            let bx = wf - pad - rev * btn_s - (2 - idx) as f32 * btn_gap;
+            let by = top_y - 1.5 * s;
+            if opts.hovered == Some(act) {
+                c.fill_round_rect(bx, by, btn_s, btn_s, 7.0 * s, hover_fill);
+            }
+            let cx = bx + btn_s * 0.5;
+            let cy = by + btn_s * 0.5;
+            let ic = if opts.hovered == Some(act) {
+                palette.text_primary
+            } else {
+                palette.text_primary.with_alpha(195)
+            };
+            match act {
+                FlyoutAction::Refresh => {
+                    c.stroke_arc(cx, cy, 4.8 * s, 30.0, 290.0, 1.35 * s, ic);
+                    c.draw_line(cx + 2.5 * s, cy - 4.2 * s, cx + 4.8 * s, cy - 1.8 * s, 1.35 * s, ic);
+                    c.draw_line(cx + 4.8 * s, cy - 1.8 * s, cx + 2.0 * s, cy - 1.3 * s, 1.35 * s, ic);
+                }
+                FlyoutAction::OpenSettings => {
+                    c.stroke_circle(cx, cy, 4.1 * s, 1.3 * s, ic);
+                    c.fill_circle(cx, cy, 1.5 * s, ic);
+                    for deg in (0..360).step_by(60) {
+                        let rad = (deg as f32).to_radians();
+                        c.draw_line(
+                            cx + 4.1 * s * rad.cos(),
+                            cy + 4.1 * s * rad.sin(),
+                            cx + 5.8 * s * rad.cos(),
+                            cy + 5.8 * s * rad.sin(),
+                            1.25 * s,
+                            ic,
+                        );
+                    }
+                }
+                FlyoutAction::OpenMoreMenu => {
+                    for dx in [-4.5f32, 0.0, 4.5] {
+                        c.fill_circle(cx + dx * s, cy, 1.35 * s, ic);
+                    }
+                }
+                _ => {}
+            }
+            hits.push(FlyoutHitZone {
+                x: bx,
+                y: by,
+                w: btn_s,
+                h: btn_s,
+                action: act,
+            });
+        }
+
+        // ── 外设列表区 ──
+        let list_y = 42.0 * s;
+        if devices.is_empty() {
+            c.fill_round_rect(pad, list_y, wf - pad * 2.0, 50.0 * s, 10.0 * s, card_bg);
+            c.draw_text(
+                "未发现无线外设，点击右上角刷新",
+                pad,
+                list_y,
+                wf - pad * 2.0,
+                50.0 * s,
+                11.5 * s,
+                TextWeight::Normal,
+                TextAlign::Center,
+                palette.text_secondary,
+            );
+        } else {
+            for (i, dev) in devices.iter().take(6).enumerate() {
+                let ry = list_y + i as f32 * 64.0 * s;
+                let rh = 58.0 * s;
+                let rw = wf - pad * 2.0;
+                let is_hov = opts.hovered == Some(FlyoutAction::DeviceRow(i));
+
+                c.fill_round_rect(
+                    pad,
+                    ry,
+                    rw,
+                    rh,
+                    10.0 * s,
+                    if is_hov { card_hover_bg } else { card_bg },
+                );
+                if is_hov {
+                    c.stroke_round_rect(
+                        pad + 0.5,
+                        ry + 0.5,
+                        rw - 1.0,
+                        rh - 1.0,
+                        10.0 * s,
+                        1.0 * s,
+                        palette.border,
+                    );
+                }
+
+                let val_alpha = if dev.stale { 130u8 } else { 255u8 };
+                let accent = palette
+                    .battery_color(dev.level, dev.charging, opts.low_threshold)
+                    .with_alpha(val_alpha);
+
+                // 图标胶囊底 + 线性设备图标
+                let icon_box_x = pad + 9.0 * s;
+                let icon_box_y = ry + (rh - 34.0 * s) * 0.5;
+                c.fill_round_rect(
+                    icon_box_x,
+                    icon_box_y,
+                    34.0 * s,
+                    34.0 * s,
+                    9.0 * s,
+                    if palette.is_light {
+                        Color::rgba(15, 23, 42, 12)
+                    } else {
+                        Color::rgba(255, 255, 255, 16)
+                    },
+                );
+                draw_device_glyph(
+                    c,
+                    dev.kind,
+                    icon_box_x + 8.0 * s,
+                    icon_box_y + 8.0 * s,
+                    18.0 * s,
+                    1.7,
+                    palette.text_primary.with_alpha(val_alpha),
+                );
+                if dev.charging {
+                    let pulse = 0.65 + 0.35 * (opts.charge_phase * std::f32::consts::TAU).sin();
+                    c.fill_circle(
+                        icon_box_x + 28.5 * s,
+                        icon_box_y + 6.0 * s,
+                        2.8 * s,
+                        palette
+                            .accent_charging
+                            .with_alpha((pulse * 255.0).round() as u8),
+                    );
+                }
+
+                // 名称 + 状态副标题
+                let tx = pad + 51.0 * s;
+                let tw = rw - 134.0 * s;
+                c.draw_text(
+                    dev.display_name(),
+                    tx,
+                    ry + 10.0 * s,
+                    tw,
+                    19.0 * s,
+                    13.0 * s,
+                    TextWeight::SemiBold,
+                    TextAlign::Left,
+                    palette.text_primary.with_alpha(val_alpha),
+                );
+                let sub = if dev.charging {
+                    format!("{} · {} · 充电中", dev.kind.label_zh(), dev.transport)
+                } else if dev.stale {
+                    format!("{} · {} · 上次读数", dev.kind.label_zh(), dev.transport)
+                } else if !dev.battery_band.is_empty() && dev.level.is_none() {
+                    format!("{} · 系统档位", dev.kind.label_zh())
+                } else {
+                    format!("{} · {}", dev.kind.label_zh(), dev.transport)
+                };
+                c.draw_text(
+                    &sub,
+                    tx,
+                    ry + 31.0 * s,
+                    tw,
+                    16.0 * s,
+                    10.5 * s,
+                    TextWeight::Normal,
+                    TextAlign::Left,
+                    palette.text_secondary,
+                );
+
+                // 右侧大号百分比 + 圆角电量条
+                let pct_color = if dev.is_low_battery(opts.low_threshold) {
+                    palette.accent_low.with_alpha(val_alpha)
+                } else if dev.charging {
+                    palette.accent_charging.with_alpha(val_alpha)
+                } else {
+                    palette.text_primary.with_alpha(val_alpha)
+                };
+                c.draw_text(
+                    &dev.level_text(),
+                    pad + rw - 78.0 * s,
+                    ry + 8.0 * s,
+                    68.0 * s,
+                    26.0 * s,
+                    18.5 * s,
+                    TextWeight::Bold,
+                    TextAlign::Right,
+                    pct_color,
+                );
+
+                let bar_w = 58.0 * s;
+                let bar_h = 4.0 * s;
+                let bar_x = pad + rw - bar_w - 10.0 * s;
+                let bar_y = ry + 41.0 * s;
+                c.fill_round_rect(bar_x, bar_y, bar_w, bar_h, 2.0 * s, palette.bar_track);
+                if let Some(pct) = dev.level {
+                    let fill_w = (bar_w * (pct.min(100) as f32 / 100.0)).max(bar_h).min(bar_w);
+                    c.fill_round_rect(bar_x, bar_y, fill_w, bar_h, 2.0 * s, accent);
+                    if dev.charging && fill_w > 12.0 * s {
+                        let sheen_w = (fill_w * 0.32).clamp(8.0 * s, 18.0 * s);
+                        let travel = (fill_w - sheen_w).max(0.0);
+                        let sx = bar_x + travel * opts.charge_phase;
+                        c.fill_round_rect(
+                            sx,
+                            bar_y,
+                            sheen_w,
+                            bar_h,
+                            2.0 * s,
+                            Color::rgba(255, 255, 255, 130),
+                        );
+                    }
+                }
+
+                hits.push(FlyoutHitZone {
+                    x: pad,
+                    y: ry,
+                    w: rw,
+                    h: rh,
+                    action: FlyoutAction::DeviceRow(i),
+                });
+            }
+        }
+
+        // ── 底部快捷控制栏 ──
+        let div_y = hf - 84.0 * s;
+        c.draw_line(
+            pad,
+            div_y,
+            wf - pad,
+            div_y,
+            1.0 * s,
+            palette.border.with_alpha(140),
+        );
+
+        // 第一行：任务栏样式一键切换（现代胶囊 / 环内数字 / 迷你卡片）
+        let row1_y = div_y + 9.0 * s;
+        let inner_w = wf - pad * 2.0;
+        let gap = 6.0 * s;
+        let chip_w = (inner_w - gap * 2.0) / 3.0;
+        let chip_h = 26.0 * s;
+        let style_btns = [
+            ("现代胶囊", TaskbarStyle::Capsule, FlyoutAction::StyleCapsule),
+            ("环内数字", TaskbarStyle::Ring, FlyoutAction::StyleRing),
+            ("迷你卡片", TaskbarStyle::Card, FlyoutAction::StyleCard),
+        ];
+        for (i, (label, st, act)) in style_btns.iter().enumerate() {
+            let bx = pad + i as f32 * (chip_w + gap);
+            let active = opts.taskbar_style == *st;
+            let hov = opts.hovered == Some(*act);
+            let bg = if active {
+                palette.accent.with_alpha(if palette.is_light { 42 } else { 56 })
+            } else if hov {
+                card_hover_bg
+            } else {
+                card_bg
+            };
+            c.fill_round_rect(bx, row1_y, chip_w, chip_h, 7.5 * s, bg);
+            if active {
+                c.stroke_round_rect(bx + 0.5, row1_y + 0.5, chip_w - 1.0, chip_h - 1.0, 7.5 * s, 1.2 * s, palette.accent);
+            }
+            c.draw_text(
+                label,
+                bx,
+                row1_y,
+                chip_w,
+                chip_h,
+                11.0 * s,
+                if active { TextWeight::SemiBold } else { TextWeight::Normal },
+                TextAlign::Center,
+                palette.text_primary,
+            );
+            hits.push(FlyoutHitZone {
+                x: bx,
+                y: row1_y,
+                w: chip_w,
+                h: chip_h,
+                action: *act,
+            });
+        }
+
+        // 第二行：左侧 4 枚主题色圆点 + 右侧「悬浮卡片」与「退出」快捷按钮
+        let row2_y = row1_y + chip_h + 10.0 * s;
+        let theme_dots = [
+            (ThemePalette::DUSK, FlyoutAction::ThemeDusk),
+            (ThemePalette::MINT, FlyoutAction::ThemeMint),
+            (ThemePalette::CLOUD, FlyoutAction::ThemeCloud),
+            (ThemePalette::FROST, FlyoutAction::ThemeFrost),
+        ];
+        for (i, (tp, act)) in theme_dots.iter().enumerate() {
+            let cx = pad + 11.0 * s + i as f32 * 26.0 * s;
+            let cy = row2_y + 13.0 * s;
+            let active = palette.id == tp.id;
+            let hov = opts.hovered == Some(*act);
+            let r = if hov { 8.5 * s } else { 7.5 * s };
+            c.fill_circle(cx, cy, r, tp.accent);
+            if active {
+                c.stroke_circle(cx, cy, 10.2 * s, 1.6 * s, palette.text_primary);
+            } else if hov {
+                c.stroke_circle(cx, cy, 10.2 * s, 1.2 * s, palette.border);
+            }
+            hits.push(FlyoutHitZone {
+                x: cx - 11.0 * s,
+                y: cy - 11.0 * s,
+                w: 22.0 * s,
+                h: 22.0 * s,
+                action: *act,
+            });
+        }
+
+        // 右侧两个轻量按钮：「悬浮卡片」与「退出」
+        let exit_w = 50.0 * s;
+        let dock_w = 68.0 * s;
+        let btn_h = 26.0 * s;
+        let exit_x = wf - pad - exit_w;
+        let dock_x = exit_x - gap - dock_w;
+
+        let dock_hov = opts.hovered == Some(FlyoutAction::SwitchToDock);
+        c.fill_round_rect(
+            dock_x,
+            row2_y,
+            dock_w,
+            btn_h,
+            7.5 * s,
+            if dock_hov { card_hover_bg } else { card_bg },
+        );
+        c.draw_text(
+            "悬浮卡片",
+            dock_x,
+            row2_y,
+            dock_w,
+            btn_h,
+            11.0 * s,
+            TextWeight::Normal,
+            TextAlign::Center,
+            palette.text_primary,
+        );
+        hits.push(FlyoutHitZone {
+            x: dock_x,
+            y: row2_y,
+            w: dock_w,
+            h: btn_h,
+            action: FlyoutAction::SwitchToDock,
+        });
+
+        let exit_hov = opts.hovered == Some(FlyoutAction::ExitApp);
+        c.fill_round_rect(
+            exit_x,
+            row2_y,
+            exit_w,
+            btn_h,
+            7.5 * s,
+            if exit_hov {
+                palette.accent_low.with_alpha(52)
+            } else {
+                card_bg
+            },
+        );
+        c.draw_text(
+            "退出",
+            exit_x,
+            row2_y,
+            exit_w,
+            btn_h,
+            11.0 * s,
+            TextWeight::Normal,
+            TextAlign::Center,
+            if exit_hov {
+                palette.accent_low
+            } else {
+                palette.text_secondary
+            },
+        );
+        hits.push(FlyoutHitZone {
+            x: exit_x,
+            y: row2_y,
+            w: exit_w,
+            h: btn_h,
+            action: FlyoutAction::ExitApp,
+        });
+    })?;
+
+    Ok((dib, hits))
+}
