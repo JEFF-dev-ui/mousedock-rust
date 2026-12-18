@@ -4,6 +4,7 @@ pub mod bt_system;
 pub mod hid_enum;
 pub mod hid_io;
 pub mod readers;
+pub mod readers_expansion;
 pub mod xinput;
 
 use mousedock_core::{AppSettings, BatteryCache, BatteryReading, DeviceInfo};

@@ -1,7 +1,16 @@
 pub mod compx;
+pub mod controllers;
 pub mod f75;
 pub mod finalmouse;
+pub mod gpw;
+pub mod headset_expansion;
+pub mod headsets;
+pub mod inphic;
+pub mod keyboard_expansion;
 pub mod logitech;
+pub mod mchose_kb;
+pub mod mouse_expansion;
+pub mod rapoo;
 pub mod razer;
 pub mod realtek;
 pub mod receiver33;

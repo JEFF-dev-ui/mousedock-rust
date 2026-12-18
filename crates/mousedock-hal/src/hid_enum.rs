@@ -247,6 +247,7 @@ pub fn enumerate_and_query(safe_mode: bool, disabled_ids: &[String]) -> Vec<Devi
         };
 
         let mut level: Option<u8> = None;
+        let mut battery_band = String::new();
         let mut charging = false;
         let mut stale = false;
         let mut estimated = false;
@@ -280,6 +281,11 @@ pub fn enumerate_and_query(safe_mode: bool, disabled_ids: &[String]) -> Vec<Devi
                     charging = r.charging;
                     stale = r.stale;
                     estimated = r.estimated;
+                } else {
+                    charging = q.charging_override;
+                }
+                if let Some(band) = q.battery_band {
+                    battery_band = band.to_string();
                 }
                 if let Some(better_name) = q.device_name {
                     if !better_name.is_empty() {
@@ -299,7 +305,7 @@ pub fn enumerate_and_query(safe_mode: bool, disabled_ids: &[String]) -> Vec<Devi
         }
 
         // 未命中任何已知电池通道且不是蓝牙/已知厂商的普通有线外设不污染主列表
-        if level.is_none() && route.is_none() && !is_bt {
+        if level.is_none() && battery_band.is_empty() && route.is_none() && !is_bt {
             continue;
         }
 
@@ -313,7 +319,7 @@ pub fn enumerate_and_query(safe_mode: bool, disabled_ids: &[String]) -> Vec<Devi
             transport,
             handled_by: handled_by.as_str().to_string(),
             level,
-            battery_band: String::new(),
+            battery_band,
             charging,
             stale,
             estimated,

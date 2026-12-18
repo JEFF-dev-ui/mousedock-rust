@@ -1,6 +1,9 @@
 use mousedock_core::DeviceKind;
 
-use crate::{compx, f75, rk};
+use crate::{
+    compx, controllers, f75, headset_expansion, headsets, inphic, keyboard_expansion, mchose_kb,
+    mouse_expansion, rapoo, rk,
+};
 
 /// 最终接管设备的读取器标识（与原版 HandledBy 语义一致）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -18,6 +21,16 @@ pub enum HandledBy {
     VgnF1,
     AulaF75,
     RkKeyboard,
+    MchoseK87,
+    RapooStatus,
+    HyperXHeadset,
+    CorsairHeadset,
+    SteelSeriesHeadset,
+    HeadsetExpansion,
+    KeyboardExpansion,
+    ControllerHid,
+    Inphic,
+    MouseExpansion,
     Compx,
     RealTek,
     StatusFfff,
@@ -40,6 +53,16 @@ impl HandledBy {
             Self::VgnF1 => "VgnF1",
             Self::AulaF75 => "AulaF75",
             Self::RkKeyboard => "RkKeyboard",
+            Self::MchoseK87 => "MchoseK87",
+            Self::RapooStatus => "RapooStatus",
+            Self::HyperXHeadset => "HyperXHeadset",
+            Self::CorsairHeadset => "CorsairHeadset",
+            Self::SteelSeriesHeadset => "SteelSeriesHeadset",
+            Self::HeadsetExpansion => "HeadsetExpansion",
+            Self::KeyboardExpansion => "KeyboardExpansion",
+            Self::ControllerHid => "ControllerHid",
+            Self::Inphic => "Inphic",
+            Self::MouseExpansion => "MouseExpansion",
             Self::Compx => "Compx",
             Self::RealTek => "RealTek",
             Self::StatusFfff => "StatusFfff",
@@ -65,6 +88,16 @@ pub fn is_known(vid: u16, pid: u16, product: &str) -> bool {
     if compx::is_vgn_f1_candidate(vid, pid, product)
         || f75::is_candidate(vid, pid, product)
         || rk::is_candidate(vid, pid)
+        || mchose_kb::is_supported_device(vid, pid, product)
+        || rapoo::find_profile(vid, pid).is_some()
+        || headsets::find_hyperx(vid, pid).is_some()
+        || headsets::find_corsair(vid, pid).is_some()
+        || headset_expansion::find_arctis(vid, pid).is_some()
+        || headset_expansion::find_extra_headset(vid, pid, product).is_some()
+        || keyboard_expansion::find_family(vid, pid, product).is_some()
+        || controllers::find_family(vid, pid).is_some()
+        || mouse_expansion::find_family(vid, pid, product).is_some()
+        || inphic::is_device(vid, pid, product)
     {
         return true;
     }
@@ -107,6 +140,86 @@ pub fn find(vid: u16, pid: u16, product: &str) -> Option<DeviceRoute> {
             reader: HandledBy::RkKeyboard,
             kind: DeviceKind::Keyboard,
             transport: Some(if pid == 0x0233 { "有线" } else { "2.4G" }),
+        });
+    }
+    if mchose_kb::is_supported_device(vid, pid, product) {
+        return Some(DeviceRoute {
+            reader: HandledBy::MchoseK87,
+            kind: DeviceKind::Keyboard,
+            transport: Some("2.4G"),
+        });
+    }
+    if rapoo::find_profile(vid, pid).is_some() {
+        return Some(DeviceRoute {
+            reader: HandledBy::RapooStatus,
+            kind: DeviceKind::Mouse,
+            transport: Some("2.4G"),
+        });
+    }
+    if headsets::find_hyperx(vid, pid).is_some() {
+        return Some(DeviceRoute {
+            reader: HandledBy::HyperXHeadset,
+            kind: DeviceKind::Headset,
+            transport: Some("2.4G"),
+        });
+    }
+    if headsets::find_corsair(vid, pid).is_some() {
+        return Some(DeviceRoute {
+            reader: HandledBy::CorsairHeadset,
+            kind: DeviceKind::Headset,
+            transport: Some("2.4G"),
+        });
+    }
+    if headset_expansion::find_arctis(vid, pid).is_some() {
+        return Some(DeviceRoute {
+            reader: HandledBy::SteelSeriesHeadset,
+            kind: DeviceKind::Headset,
+            transport: Some("2.4G"),
+        });
+    }
+    if headset_expansion::find_extra_headset(vid, pid, product).is_some() {
+        return Some(DeviceRoute {
+            reader: HandledBy::HeadsetExpansion,
+            kind: DeviceKind::Headset,
+            transport: Some("2.4G"),
+        });
+    }
+    if let Some(kb_fam) = keyboard_expansion::find_family(vid, pid, product) {
+        return Some(DeviceRoute {
+            reader: HandledBy::KeyboardExpansion,
+            kind: DeviceKind::Keyboard,
+            transport: Some(
+                if matches!(kb_fam, keyboard_expansion::KeyboardFamily::PmoCable) {
+                    "有线"
+                } else {
+                    "2.4G"
+                },
+            ),
+        });
+    }
+    if controllers::find_family(vid, pid).is_some() {
+        return Some(DeviceRoute {
+            reader: HandledBy::ControllerHid,
+            kind: DeviceKind::Controller,
+            transport: None,
+        });
+    }
+    if mouse_expansion::find_family(vid, pid, product).is_some() {
+        return Some(DeviceRoute {
+            reader: HandledBy::MouseExpansion,
+            kind: DeviceKind::Mouse,
+            transport: Some("2.4G"),
+        });
+    }
+    if inphic::is_device(vid, pid, product) {
+        return Some(DeviceRoute {
+            reader: HandledBy::Inphic,
+            kind: DeviceKind::Mouse,
+            transport: Some(if matches!(pid, 0x5C2E | 0x5D2E | 0x5E2E) {
+                "有线"
+            } else {
+                "2.4G"
+            }),
         });
     }
     if vid == 0x391D && pid == 0x2A05 {
@@ -291,5 +404,71 @@ mod tests {
         );
         assert!(!is_known(0x0B05, 0x19B6, "HIDI2C Device"));
         assert!(find(0x0B05, 0x19B6, "HIDI2C Device").is_none());
+    }
+
+    #[test]
+    fn routes_expansion_families_and_respects_collision_guards() {
+        // 耳机不能落入通用鼠标 VID 路由
+        assert_eq!(
+            find(0x1038, 0x227E, "Arctis Nova 7 Gen 2").unwrap().reader,
+            HandledBy::SteelSeriesHeadset
+        );
+        assert_eq!(
+            find(0x1532, 0x0577, "Razer BlackShark V3 Pro").unwrap().reader,
+            HandledBy::HeadsetExpansion
+        );
+        assert_eq!(
+            find(0x03F0, 0x05B7, "HyperX Cloud III").unwrap().reader,
+            HandledBy::HyperXHeadset
+        );
+        assert_eq!(
+            find(0x1B1C, 0x0A51, "Corsair VOID ELITE").unwrap().reader,
+            HandledBy::CorsairHeadset
+        );
+
+        // 键盘精确区分同 VID:PID 型号
+        assert_eq!(
+            find(0x3837, 0x1015, "MCHOSE K87 V3 2.4G").unwrap().reader,
+            HandledBy::MchoseK87
+        );
+        assert_eq!(
+            find(0x3837, 0x1015, "MCHOSE G98 V3 2.4G").unwrap().reader,
+            HandledBy::KeyboardExpansion
+        );
+        assert_eq!(
+            find(0x0B05, 0x1A85, "ROG Azoth").unwrap().reader,
+            HandledBy::KeyboardExpansion
+        );
+
+        // 鼠标防撞号：DELUX vs Inphic、AJ159 vs Inphic
+        assert_eq!(
+            find(0x1D57, 0xFA65, "DELUX M800 Pro").unwrap().reader,
+            HandledBy::MouseExpansion
+        );
+        assert_eq!(
+            find(0x1D57, 0xFA65, "Wireless Receiver").unwrap().reader,
+            HandledBy::Inphic
+        );
+        assert_eq!(
+            find(0x248A, 0x5C2F, "AJAZZ AJ159 Pro").unwrap().reader,
+            HandledBy::Receiver33
+        );
+        assert_eq!(
+            find(0x248A, 0x5C2F, "Wireless Receiver").unwrap().reader,
+            HandledBy::Inphic
+        );
+
+        // 手柄全家族
+        for (vid, pid) in [
+            (0x054C, 0x0CE6),
+            (0x057E, 0x2009),
+            (0x2DC8, 0x6001),
+            (0x37D7, 0x2501),
+            (0x4131, 0x3519),
+        ] {
+            let route = find(vid, pid, "Controller").unwrap();
+            assert_eq!(route.reader, HandledBy::ControllerHid);
+            assert_eq!(route.kind, DeviceKind::Controller);
+        }
     }
 }
