@@ -37,6 +37,8 @@ pub const FLY_ACT_MORE_MENU: usize = 3;
 pub const FLY_ACT_STYLE_CAPSULE: usize = 4;
 pub const FLY_ACT_STYLE_RING: usize = 5;
 pub const FLY_ACT_STYLE_CARD: usize = 6;
+pub const FLY_ACT_ANCHOR_LEFT: usize = 13;
+pub const FLY_ACT_ANCHOR_TRAY: usize = 14;
 pub const FLY_ACT_THEME_DUSK: usize = 7;
 pub const FLY_ACT_THEME_MINT: usize = 8;
 pub const FLY_ACT_THEME_CLOUD: usize = 9;
@@ -56,6 +58,8 @@ fn encode_action(act: FlyoutAction) -> Option<usize> {
         FlyoutAction::StyleCapsule => Some(FLY_ACT_STYLE_CAPSULE),
         FlyoutAction::StyleRing => Some(FLY_ACT_STYLE_RING),
         FlyoutAction::StyleCard => Some(FLY_ACT_STYLE_CARD),
+        FlyoutAction::AnchorLeft => Some(FLY_ACT_ANCHOR_LEFT),
+        FlyoutAction::AnchorTray => Some(FLY_ACT_ANCHOR_TRAY),
         FlyoutAction::ThemeDusk => Some(FLY_ACT_THEME_DUSK),
         FlyoutAction::ThemeMint => Some(FLY_ACT_THEME_MINT),
         FlyoutAction::ThemeCloud => Some(FLY_ACT_THEME_CLOUD),
@@ -70,6 +74,8 @@ fn should_close_after(act: FlyoutAction) -> bool {
         act,
         FlyoutAction::OpenSettings
             | FlyoutAction::OpenMoreMenu
+            | FlyoutAction::AnchorLeft
+            | FlyoutAction::AnchorTray
             | FlyoutAction::SwitchToDock
             | FlyoutAction::ExitApp
             | FlyoutAction::DeviceRow(_)
@@ -128,6 +134,7 @@ impl FlyoutState {
             scale: self.scale,
             low_threshold: self.snap.settings.low_battery_warn,
             taskbar_style: self.snap.settings.resolved_taskbar_style(),
+            taskbar_anchor: self.snap.settings.resolved_taskbar_anchor(),
             hovered: self.hovered,
             charge_phase: self.charge_phase,
         };

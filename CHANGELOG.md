@@ -4,6 +4,9 @@
 
 ### Highlights
 
+- **In-Icon Liquid-Fill Battery Glyphs & Free Taskbar Drag Positioning**:
+  - Replaced external battery bars in the taskbar capsule and Flyout panel with minimalist bottom-up liquid-fill vector glyphs (`draw_filled_battery_glyph`) across Mouse, Keyboard, Headset, Controller, and generic peripherals.
+  - Added flexible taskbar anchor modes (`TaskbarAnchor::Left` default / `Tray` / `Custom`) plus direct click-and-drag horizontal repositioning right on the taskbar (with 6px drag threshold to separate dragging from Flyout click, automatic taskbar clamping, and quick anchor switches in Flyout, Settings, and context menu).
 - **Filter Disconnected Paired Bluetooth Devices**:
   - Added pure Win32 `DEVPKEY_Aep_IsConnected` (`{83DA6326-97A6-4088-9453-A1923F573B29}, 15`) parent-walking check across `bt_system`, `ble`, and Bluetooth `hid_enum` paths so paired-but-disconnected Bluetooth peripherals with cached battery values no longer appear in the device list or taskbar.
 - **Custom Modern App Icon, DWM Theme-Matched Titlebar & Legacy Settings Fix**:

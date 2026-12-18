@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 
+use mousedock_core::TaskbarAnchor;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
@@ -89,11 +90,28 @@ pub fn query_taskbar() -> Option<TaskbarGeometry> {
     }
 }
 
-/// 计算任务栏电量条的屏幕坐标：紧贴系统通知区外侧，预留安全间距，不遮挡系统图标。
+/// 计算任务栏电量胶囊在当前任务栏内的允许 X 范围（绝不遮挡右侧系统托盘）。
+pub fn clamp_capsule_x(geo: &TaskbarGeometry, width: i32, desired_x: i32) -> i32 {
+    let bar = geo.bar_rect;
+    let min_x = bar.left + 8;
+    let max_right = geo
+        .tray_rect
+        .map(|r| r.left - 6)
+        .unwrap_or(bar.right - 160);
+    let max_x = (max_right - width).max(min_x);
+    desired_x.clamp(min_x, max_x)
+}
+
+/// 计算任务栏电量条的屏幕坐标：
+/// - `Left`：停靠在任务栏最左侧空位（Win11 居中任务栏最佳黄金空位，参考 Octans 布局）；
+/// - `Tray`：紧贴系统通知区外侧；
+/// - `Custom`：使用用户按住拖拽保存的自定义 X 坐标（自动限位不越界、不遮托盘）。
 pub fn compute_capsule_position(
     geo: &TaskbarGeometry,
     width: i32,
     height: i32,
+    anchor: TaskbarAnchor,
+    custom_x: Option<i32>,
     extra_offset: i32,
 ) -> (i32, i32) {
     let bar = geo.bar_rect;
@@ -101,10 +119,15 @@ pub fn compute_capsule_position(
     match geo.edge {
         TaskbarEdge::Bottom | TaskbarEdge::Top => {
             let y = bar.top + ((bar.bottom - bar.top) - height) / 2;
-            let anchor_right = geo.tray_rect.map(|r| r.left).unwrap_or(bar.right - 160);
-            let x = (anchor_right - width - gap)
-                .clamp(bar.left + 8, (bar.right - width - 8).max(bar.left));
-            (x, y)
+            let raw_x = match anchor {
+                TaskbarAnchor::Left => bar.left + 12 + extra_offset,
+                TaskbarAnchor::Custom => custom_x.unwrap_or(bar.left + 12),
+                TaskbarAnchor::Tray => {
+                    let anchor_right = geo.tray_rect.map(|r| r.left).unwrap_or(bar.right - 160);
+                    anchor_right - width - gap
+                }
+            };
+            (clamp_capsule_x(geo, width, raw_x), y)
         }
         TaskbarEdge::Left | TaskbarEdge::Right => {
             let x = bar.left + ((bar.right - bar.left) - width) / 2;

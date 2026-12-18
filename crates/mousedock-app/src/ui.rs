@@ -7,7 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use mousedock_core::{
-    AppSettings, BatteryCache, DeviceInfo, SettingsStore, SurfaceMode, TaskbarStyle, ThemePalette,
+    AppSettings, BatteryCache, DeviceInfo, SettingsStore, SurfaceMode, TaskbarAnchor, TaskbarStyle,
+    ThemePalette,
 };
 use mousedock_render::d2d::SoftwareRenderer;
 use mousedock_render::surfaces::{
@@ -29,7 +30,7 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD,
@@ -47,10 +48,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, HDEVNOTIFY, HICON, HTCAPTION,
     HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MF_CHECKED,
     MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PBT_APMRESUMEAUTOMATIC,
-    PBT_APMRESUMESUSPEND, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE,
+    PBT_APMRESUMESUSPEND, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
-    WM_COMMAND, WM_DESTROY, WM_DEVICECHANGE, WM_EXITSIZEMOVE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN,
+    WM_CAPTURECHANGED, WM_COMMAND, WM_DESTROY, WM_DEVICECHANGE, WM_EXITSIZEMOVE, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN,
     WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
@@ -79,6 +80,9 @@ const CMD_MODE_TRAY_ONLY: usize = 2005;
 const CMD_STYLE_CAPSULE: usize = 2050;
 const CMD_STYLE_RING: usize = 2051;
 const CMD_STYLE_CARD: usize = 2052;
+
+const CMD_ANCHOR_LEFT: usize = 2061;
+const CMD_ANCHOR_TRAY: usize = 2062;
 
 const CMD_THEME_DUSK: usize = 2101;
 const CMD_THEME_MINT: usize = 2102;
@@ -177,6 +181,9 @@ struct AppState {
     last_taskbar_pos: Option<(i32, i32)>,
     taskbar_hovered: bool,
     taskbar_pressed: bool,
+    tb_dragging: bool,
+    tb_drag_start_cursor_x: i32,
+    tb_drag_start_win_x: i32,
     hovered_slot: Option<usize>,
     tracking_mouse_leave: bool,
     menu_open: bool,
@@ -412,6 +419,7 @@ impl AppState {
         self.last_taskbar_pos = None;
         self.taskbar_hovered = false;
         self.taskbar_pressed = false;
+        self.tb_dragging = false;
         self.hovered_slot = None;
         self.tracking_mouse_leave = false;
         self.anim_hover_t = 0.0;
@@ -838,14 +846,25 @@ impl AppState {
         }
         taskbar::ensure_taskbar_order(shwnd, geo.hwnd);
 
-        // 仅当任务栏或通知区坐标实际改变时才重定位，平时零重绘
+        // 拖拽过程中由鼠标实时定位，定时器不抢位；平时仅当任务栏/托盘位置改变时重定位
+        if self.tb_dragging {
+            return;
+        }
         let scale = self.dpi_scale(geo.hwnd);
         let mut rect = RECT::default();
         if unsafe { GetWindowRect(shwnd, &mut rect) }.is_ok() {
             let w = (rect.right - rect.left).max(1);
             let h = (rect.bottom - rect.top).max(1);
             let offset = (self.settings.taskbar_icon_offset * scale as f64).round() as i32;
-            let desired = taskbar::compute_capsule_position(&geo, w, h, offset);
+            let custom_x = self.settings.taskbar_custom_x.map(|v| v.round() as i32);
+            let desired = taskbar::compute_capsule_position(
+                &geo,
+                w,
+                h,
+                self.settings.resolved_taskbar_anchor(),
+                custom_x,
+                offset,
+            );
             if self.last_taskbar_pos != Some(desired) {
                 self.redraw_surface(self_ptr);
             }
@@ -876,7 +895,15 @@ impl AppState {
             SurfaceMode::Taskbar => {
                 if let Some(geo) = taskbar_geo.or_else(taskbar::query_taskbar) {
                     let offset = (self.settings.taskbar_icon_offset * scale as f64).round() as i32;
-                    return taskbar::compute_capsule_position(&geo, w, h, offset);
+                    let custom_x = self.settings.taskbar_custom_x.map(|v| v.round() as i32);
+                    return taskbar::compute_capsule_position(
+                        &geo,
+                        w,
+                        h,
+                        self.settings.resolved_taskbar_anchor(),
+                        custom_x,
+                        offset,
+                    );
                 }
                 (work.right - w - 16, work.bottom - h - 8)
             }
@@ -1016,6 +1043,19 @@ impl AppState {
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 
+            let tb_anchor = self.settings.resolved_taskbar_anchor();
+            add_item(
+                CMD_ANCHOR_LEFT,
+                "任务栏位置：左侧空位（推荐）",
+                tb_anchor == TaskbarAnchor::Left,
+            );
+            add_item(
+                CMD_ANCHOR_TRAY,
+                "任务栏位置：托盘左侧（按住胶囊可自由拖动）",
+                tb_anchor == TaskbarAnchor::Tray,
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+
             let pal = self.palette();
             add_item(CMD_THEME_DUSK, "主题：暮色蓝紫", pal.id == "dusk");
             add_item(CMD_THEME_MINT, "主题：深色薄荷", pal.id == "mint");
@@ -1135,6 +1175,8 @@ impl AppState {
             FLY_ACT_STYLE_CAPSULE => self.handle_command(self_ptr, CMD_STYLE_CAPSULE),
             FLY_ACT_STYLE_RING => self.handle_command(self_ptr, CMD_STYLE_RING),
             FLY_ACT_STYLE_CARD => self.handle_command(self_ptr, CMD_STYLE_CARD),
+            FLY_ACT_ANCHOR_LEFT => self.handle_command(self_ptr, CMD_ANCHOR_LEFT),
+            FLY_ACT_ANCHOR_TRAY => self.handle_command(self_ptr, CMD_ANCHOR_TRAY),
             FLY_ACT_THEME_DUSK => self.handle_command(self_ptr, CMD_THEME_DUSK),
             FLY_ACT_THEME_MINT => self.handle_command(self_ptr, CMD_THEME_MINT),
             FLY_ACT_THEME_CLOUD => self.handle_command(self_ptr, CMD_THEME_CLOUD),
@@ -1156,6 +1198,8 @@ impl AppState {
             ACT_TB_CAPSULE => self.handle_command(self_ptr, CMD_STYLE_CAPSULE),
             ACT_TB_RING => self.handle_command(self_ptr, CMD_STYLE_RING),
             ACT_TB_CARD => self.handle_command(self_ptr, CMD_STYLE_CARD),
+            ACT_TB_ANCHOR_LEFT => self.handle_command(self_ptr, CMD_ANCHOR_LEFT),
+            ACT_TB_ANCHOR_TRAY => self.handle_command(self_ptr, CMD_ANCHOR_TRAY),
             ACT_TOGGLE_CONT_RING => {
                 self.settings.continuous_battery_ring = !self.settings.continuous_battery_ring;
                 self.save_settings();
@@ -1289,6 +1333,20 @@ impl AppState {
             }
             CMD_STYLE_CARD => {
                 self.settings.set_taskbar_style(TaskbarStyle::Card);
+                self.save_settings();
+                self.redraw_surface(self_ptr);
+            }
+            CMD_ANCHOR_LEFT => {
+                self.settings.set_taskbar_anchor(TaskbarAnchor::Left);
+                self.settings.taskbar_custom_x = None;
+                self.settings.taskbar_icon_offset = 0.0;
+                self.save_settings();
+                self.redraw_surface(self_ptr);
+            }
+            CMD_ANCHOR_TRAY => {
+                self.settings.set_taskbar_anchor(TaskbarAnchor::Tray);
+                self.settings.taskbar_custom_x = None;
+                self.settings.taskbar_icon_offset = 0.0;
                 self.save_settings();
                 self.redraw_surface(self_ptr);
             }
@@ -1535,6 +1593,9 @@ pub fn run(store: SettingsStore) -> Result<(), String> {
         last_taskbar_pos: None,
         taskbar_hovered: false,
         taskbar_pressed: false,
+        tb_dragging: false,
+        tb_drag_start_cursor_x: 0,
+        tb_drag_start_win_x: 0,
         hovered_slot: None,
         tracking_mouse_leave: false,
         menu_open: false,
@@ -1752,6 +1813,49 @@ unsafe extern "system" fn surface_wnd_proc(
             }
             WM_MOUSEMOVE => {
                 if state.settings.resolved_surface_mode() == SurfaceMode::Taskbar {
+                    if state.taskbar_pressed {
+                        let mut cur = POINT::default();
+                        if GetCursorPos(&mut cur).is_ok() {
+                            let dx = cur.x - state.tb_drag_start_cursor_x;
+                            if state.tb_dragging || dx.abs() >= 6 {
+                                if !state.tb_dragging {
+                                    state.tb_dragging = true;
+                                    if let Some(fhwnd) = state.flyout_hwnd {
+                                        flyout_win::begin_close(fhwnd);
+                                    }
+                                    state.settings.set_taskbar_anchor(TaskbarAnchor::Custom);
+                                }
+                                if let Some(geo) = taskbar::query_taskbar() {
+                                    let mut wr = RECT::default();
+                                    if GetWindowRect(hwnd, &mut wr).is_ok() {
+                                        let w = (wr.right - wr.left).max(1);
+                                        let h = (wr.bottom - wr.top).max(1);
+                                        let clamped_x = taskbar::clamp_capsule_x(
+                                            &geo,
+                                            w,
+                                            state.tb_drag_start_win_x + dx,
+                                        );
+                                        let y = geo.bar_rect.top
+                                            + ((geo.bar_rect.bottom - geo.bar_rect.top) - h) / 2;
+                                        let (px, py) =
+                                            taskbar::screen_to_present_coords(hwnd, clamped_x, y);
+                                        let _ = SetWindowPos(
+                                            hwnd,
+                                            None,
+                                            px,
+                                            py,
+                                            0,
+                                            0,
+                                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                                        );
+                                        state.last_taskbar_pos = Some((clamped_x, y));
+                                        state.settings.taskbar_custom_x = Some(clamped_x as f64);
+                                    }
+                                }
+                            }
+                        }
+                        return LRESULT(0);
+                    }
                     if !state.tracking_mouse_leave {
                         let mut tme = TRACKMOUSEEVENT {
                             cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1786,14 +1890,25 @@ unsafe extern "system" fn surface_wnd_proc(
                 }
                 return LRESULT(0);
             }
+            WM_CAPTURECHANGED => {
+                if state.tb_dragging {
+                    state.tb_dragging = false;
+                    state.taskbar_pressed = false;
+                    state.save_settings();
+                    state.ensure_anim_timer();
+                }
+                return LRESULT(0);
+            }
             WM_MOUSELEAVE => {
                 state.tracking_mouse_leave = false;
-                let changed = state.taskbar_hovered || state.taskbar_pressed || state.hovered_slot.is_some();
-                state.taskbar_hovered = false;
-                state.taskbar_pressed = false;
-                state.hovered_slot = None;
-                if changed {
-                    state.ensure_anim_timer();
+                if !state.tb_dragging {
+                    let changed = state.taskbar_hovered || state.taskbar_pressed || state.hovered_slot.is_some();
+                    state.taskbar_hovered = false;
+                    state.taskbar_pressed = false;
+                    state.hovered_slot = None;
+                    if changed {
+                        state.ensure_anim_timer();
+                    }
                 }
                 return LRESULT(0);
             }
@@ -1814,16 +1929,31 @@ unsafe extern "system" fn surface_wnd_proc(
             }
             WM_LBUTTONUP => {
                 if state.settings.resolved_surface_mode() == SurfaceMode::Taskbar {
+                    let was_dragging = state.tb_dragging;
+                    state.tb_dragging = false;
                     state.taskbar_pressed = false;
+                    let _ = ReleaseCapture();
                     state.ensure_anim_timer();
-                    state.toggle_flyout(ptr);
+                    if was_dragging {
+                        state.save_settings();
+                    } else {
+                        state.toggle_flyout(ptr);
+                    }
                     return LRESULT(0);
                 }
             }
             WM_LBUTTONDOWN => {
                 let mode = state.settings.resolved_surface_mode();
                 if mode == SurfaceMode::Taskbar {
+                    let mut cur = POINT::default();
+                    let mut wr = RECT::default();
+                    if GetCursorPos(&mut cur).is_ok() && GetWindowRect(hwnd, &mut wr).is_ok() {
+                        state.tb_drag_start_cursor_x = cur.x;
+                        state.tb_drag_start_win_x = wr.left;
+                    }
+                    state.tb_dragging = false;
                     state.taskbar_pressed = true;
+                    SetCapture(hwnd);
                     state.ensure_anim_timer();
                     return LRESULT(0);
                 }

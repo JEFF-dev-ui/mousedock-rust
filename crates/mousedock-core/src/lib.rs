@@ -6,6 +6,6 @@ pub mod theme;
 
 pub use cache::BatteryCache;
 pub use consensus::FrameConsensus;
-pub use model::{BatteryReading, DeviceInfo, DeviceKind, SurfaceMode, TaskbarStyle};
+pub use model::{BatteryReading, DeviceInfo, DeviceKind, SurfaceMode, TaskbarAnchor, TaskbarStyle};
 pub use settings::{AppSettings, SettingsStore};
 pub use theme::ThemePalette;

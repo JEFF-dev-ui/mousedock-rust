@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{SurfaceMode, TaskbarStyle};
+use crate::model::{SurfaceMode, TaskbarAnchor, TaskbarStyle};
 
 /// 持久化配置（字段名与原 C# %APPDATA%\MouseDock\settings.json 保持兼容，
 /// 忽略已移除的桌宠/壁纸/角色大图字段，反序列化不报错）。
@@ -31,6 +31,8 @@ pub struct AppSettings {
     pub taskbar_icon_offset: f64,
     pub taskbar_size_percent: f64,
     pub taskbar_style: String,
+    pub taskbar_anchor: String,
+    pub taskbar_custom_x: Option<f64>,
     pub continuous_battery_ring: bool,
     pub edge_vertical_position: f64,
     pub edge_inset: f64,
@@ -67,6 +69,8 @@ impl Default for AppSettings {
             taskbar_icon_offset: 0.0,
             taskbar_size_percent: 100.0,
             taskbar_style: "capsule".to_string(),
+            taskbar_anchor: "left".to_string(),
+            taskbar_custom_x: None,
             continuous_battery_ring: false,
             edge_vertical_position: 0.5,
             edge_inset: 10.0,
@@ -97,6 +101,14 @@ impl AppSettings {
 
     pub fn set_taskbar_style(&mut self, style: TaskbarStyle) {
         self.taskbar_style = style.as_setting().to_string();
+    }
+
+    pub fn resolved_taskbar_anchor(&self) -> TaskbarAnchor {
+        TaskbarAnchor::from_setting(&self.taskbar_anchor)
+    }
+
+    pub fn set_taskbar_anchor(&mut self, anchor: TaskbarAnchor) {
+        self.taskbar_anchor = anchor.as_setting().to_string();
     }
 
     pub fn normalized_refresh_seconds(&self) -> u64 {

@@ -2,7 +2,7 @@ use mousedock_core::theme::Color;
 use mousedock_core::{DeviceInfo, DeviceKind, SurfaceMode, TaskbarStyle, ThemePalette};
 
 use crate::d2d::{DibSurface, SoftwareRenderer, TextAlign, TextWeight};
-use crate::glyphs::{draw_battery_ring, draw_device_glyph};
+use crate::glyphs::{draw_battery_ring, draw_device_glyph, draw_filled_battery_glyph};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TaskbarAnimState {
@@ -58,7 +58,7 @@ pub fn taskbar_slot_from_x(
     let idx = match style {
         TaskbarStyle::Capsule => {
             let start = 8.0 * s;
-            let stride = 61.0 * s;
+            let stride = 65.0 * s;
             ((xf - start) / stride).floor() as isize
         }
         TaskbarStyle::Card => {
@@ -132,8 +132,8 @@ pub fn compute_surface_size(
             let shown = devices.len().clamp(1, 4) as f32;
             let (bw, bh) = match opts.taskbar_style {
                 TaskbarStyle::Capsule => {
-                    let sep = (shown - 1.0).max(0.0) * 5.0;
-                    (12.0 + shown * 56.0 + sep + 4.0, 36.0)
+                    let sep = (shown - 1.0).max(0.0) * 6.0;
+                    (14.0 + shown * 59.0 + sep + 4.0, 36.0)
                 }
                 TaskbarStyle::Card => (shown * 72.0 + 10.0, 38.0),
                 TaskbarStyle::Ring => (shown * 74.0 + 12.0, 38.0),
@@ -226,14 +226,13 @@ fn render_taskbar(
                 let ch = (hf - pad * 2.0).max(1.0);
                 let radius = (10.0 * s - inset * 0.5).max(4.0);
 
-                let (bg_n, bg_h, bd_n, bd_h, sep_color, track_color, slot_hl_color) =
+                let (bg_n, bg_h, bd_n, bd_h, sep_color, slot_hl_color) =
                     if opts.taskbar_light_theme {
                         (
                             Color::rgba(255, 255, 255, 192),
                             Color::rgba(255, 255, 255, 240),
                             Color::rgba(15, 23, 42, 32),
                             Color::rgba(15, 23, 42, 68),
-                            Color::rgba(15, 23, 42, 26),
                             Color::rgba(15, 23, 42, 26),
                             Color::rgba(15, 23, 42, 16),
                         )
@@ -244,7 +243,6 @@ fn render_taskbar(
                             Color::rgba(255, 255, 255, 40),
                             Color::rgba(255, 255, 255, 86),
                             Color::rgba(255, 255, 255, 30),
-                            Color::rgba(255, 255, 255, 32),
                             Color::rgba(255, 255, 255, 24),
                         )
                     };
@@ -266,17 +264,17 @@ fn render_taskbar(
                     border,
                 );
 
-                let inner_left = cx0 + 6.0 * s;
-                let item_w = 56.0 * s;
-                let sep_w = 5.0 * s;
+                let inner_left = cx0 + 7.0 * s;
+                let item_w = 59.0 * s;
+                let sep_w = 6.0 * s;
 
                 // 滑动槽位高光块（鼠标在不同设备格之间移动时丝滑跟随）
                 if anim.slot_alpha > 0.01 {
                     let max_idx = devices.len().clamp(1, 4).saturating_sub(1) as f32;
                     let clamped_slot = anim.slot_pos.clamp(0.0, max_idx);
-                    let hl_x = inner_left + clamped_slot * (item_w + sep_w) - 2.0 * s;
+                    let hl_x = inner_left + clamped_slot * (item_w + sep_w) - 2.5 * s;
                     let hl_y = cy0 + 2.5 * s;
-                    let hl_w = item_w + 4.0 * s;
+                    let hl_w = item_w + 5.0 * s;
                     let hl_h = (ch - 5.0 * s).max(1.0);
                     let hl_alpha = (slot_hl_color.a as f32 * anim.slot_alpha.clamp(0.0, 1.0)).round() as u8;
                     if hl_alpha > 0 {
@@ -292,27 +290,32 @@ fn render_taskbar(
                 }
 
                 if devices.is_empty() {
-                    let gx = inner_left + 2.0 * s;
-                    let gy = cy0 + (ch - 15.0 * s) * 0.5;
-                    draw_device_glyph(c, DeviceKind::Mouse, gx, gy, 15.0 * s, 1.9, fg.with_alpha(180));
+                    let gsize = 18.0 * s;
+                    let gx = inner_left + 1.0 * s;
+                    let gy = cy0 + (ch - gsize) * 0.5;
+                    draw_filled_battery_glyph(
+                        c,
+                        DeviceKind::Mouse,
+                        gx,
+                        gy,
+                        gsize,
+                        None,
+                        false,
+                        false,
+                        opts.taskbar_light_theme,
+                        185,
+                        0.0,
+                    );
                     c.draw_text(
                         "—",
-                        inner_left + 18.0 * s,
-                        cy0 + 4.0 * s,
-                        36.0 * s,
-                        15.0 * s,
-                        11.2 * s,
-                        TextWeight::Bold,
+                        inner_left + 21.0 * s,
+                        cy0,
+                        37.0 * s,
+                        ch,
+                        12.5 * s,
+                        TextWeight::SemiBold,
                         TextAlign::Center,
                         fg.with_alpha(185),
-                    );
-                    c.fill_round_rect(
-                        inner_left + 21.0 * s,
-                        cy0 + ch - 8.0 * s,
-                        30.0 * s,
-                        3.0 * s,
-                        1.5 * s,
-                        track_color,
                     );
                     return;
                 }
@@ -323,9 +326,9 @@ fn render_taskbar(
                         let sx = ix - sep_w * 0.5;
                         c.draw_line(
                             sx,
-                            cy0 + 7.5 * s,
+                            cy0 + 8.0 * s,
                             sx,
-                            cy0 + ch - 7.5 * s,
+                            cy0 + ch - 8.0 * s,
                             1.0 * s,
                             sep_color,
                         );
@@ -333,10 +336,8 @@ fn render_taskbar(
 
                     let opacity = if dev.stale { 130u8 } else { 255u8 };
                     let fg_dev = fg.with_alpha(opacity);
-                    let accent = palette
-                        .battery_color(dev.level, dev.charging, opts.low_threshold)
-                        .with_alpha(opacity);
-                    let num_color = if dev.is_low_battery(opts.low_threshold) {
+                    let is_low = dev.is_low_battery(opts.low_threshold);
+                    let num_color = if is_low {
                         palette.accent_low.with_alpha(opacity)
                     } else if dev.charging {
                         palette.accent_charging.with_alpha(opacity)
@@ -344,23 +345,25 @@ fn render_taskbar(
                         fg_dev
                     };
 
-                    // 左侧 15x15 线性矢量设备图标（充电时右上角呼吸高光点）
-                    let gx = ix + 1.5 * s;
-                    let gy = cy0 + (ch - 15.0 * s) * 0.5;
-                    draw_device_glyph(c, dev.kind, gx, gy, 15.0 * s, 1.9, fg_dev);
-                    if dev.charging {
-                        let pulse = 0.6 + 0.4 * (anim.charge_phase * std::f32::consts::TAU).sin();
-                        c.fill_circle(
-                            gx + 14.0 * s,
-                            gy + 2.2 * s,
-                            (2.0 + 0.45 * pulse) * s,
-                            palette
-                                .accent_charging
-                                .with_alpha((opacity as f32 * pulse).round() as u8),
-                        );
-                    }
+                    // 左侧：18x18 图标内自底向上液位填充（无外部冗余电量条，简洁直观）
+                    let gsize = 18.0 * s;
+                    let gx = ix + 1.0 * s;
+                    let gy = cy0 + (ch - gsize) * 0.5;
+                    draw_filled_battery_glyph(
+                        c,
+                        dev.kind,
+                        gx,
+                        gy,
+                        gsize,
+                        dev.level,
+                        dev.charging,
+                        is_low,
+                        opts.taskbar_light_theme,
+                        opacity,
+                        anim.charge_phase,
+                    );
 
-                    // 右侧上方：清晰的电量百分比（带 % 或档位）
+                    // 右侧：垂直居中清晰百分比文字
                     let txt = if let Some(lvl) = dev.level {
                         format!("{lvl}%")
                     } else if !dev.battery_band.is_empty() {
@@ -370,45 +373,15 @@ fn render_taskbar(
                     };
                     c.draw_text(
                         &txt,
-                        ix + 17.5 * s,
-                        cy0 + 4.0 * s,
-                        37.5 * s,
-                        15.0 * s,
-                        11.2 * s,
-                        TextWeight::Bold,
+                        ix + 20.0 * s,
+                        cy0,
+                        38.5 * s,
+                        ch,
+                        12.5 * s,
+                        TextWeight::SemiBold,
                         TextAlign::Center,
                         num_color,
                     );
-
-                    // 右侧下方：30x3 精致圆角电量进度条（充电时自带平滑流光）
-                    let bar_x = ix + 21.0 * s;
-                    let bar_y = cy0 + ch - 8.2 * s;
-                    let bar_w = 30.0 * s;
-                    let bar_h = 3.0 * s;
-                    c.fill_round_rect(bar_x, bar_y, bar_w, bar_h, bar_h * 0.5, track_color);
-                    if let Some(lvl) = dev.level {
-                        let fill_w = (bar_w * (lvl.min(100) as f32 / 100.0)).max(bar_h).min(bar_w);
-                        c.fill_round_rect(
-                            bar_x,
-                            bar_y,
-                            fill_w,
-                            bar_h,
-                            bar_h * 0.5,
-                            accent,
-                        );
-                        if dev.charging && fill_w > 8.0 * s {
-                            let sheen_w = (fill_w * 0.36).clamp(5.0 * s, 11.0 * s);
-                            let sx = bar_x + (fill_w - sheen_w).max(0.0) * anim.charge_phase;
-                            c.fill_round_rect(
-                                sx,
-                                bar_y,
-                                sheen_w,
-                                bar_h,
-                                bar_h * 0.5,
-                                Color::rgba(255, 255, 255, 145),
-                            );
-                        }
-                    }
                 }
             }
             TaskbarStyle::Card => {
@@ -456,7 +429,19 @@ fn render_taskbar(
                     let y0 = 2.0 * s + inset;
                     c.fill_round_rect(x0, y0, cw, ch, 8.0 * s, card_bg);
                     c.stroke_round_rect(x0, y0, cw, ch, 8.0 * s, 1.0 * s, card_border);
-                    draw_device_glyph(c, dev.kind, x0 + 7.0 * s, y0 + (ch - 17.0 * s) * 0.5, 17.0 * s, 2.0, fg_dev);
+                    draw_filled_battery_glyph(
+                        c,
+                        dev.kind,
+                        x0 + 6.5 * s,
+                        y0 + (ch - 18.0 * s) * 0.5,
+                        18.0 * s,
+                        dev.level,
+                        dev.charging,
+                        dev.is_low_battery(opts.low_threshold),
+                        opts.taskbar_light_theme,
+                        opacity,
+                        anim.charge_phase,
+                    );
                     c.draw_text(
                         &dev.compact_level_text(),
                         x0 + 26.0 * s,

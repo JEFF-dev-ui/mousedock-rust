@@ -1,8 +1,8 @@
 use mousedock_core::theme::Color;
-use mousedock_core::{DeviceInfo, TaskbarStyle, ThemePalette};
+use mousedock_core::{DeviceInfo, TaskbarAnchor, TaskbarStyle, ThemePalette};
 
 use crate::d2d::{DibSurface, SoftwareRenderer, TextAlign, TextWeight};
-use crate::glyphs::draw_device_glyph;
+use crate::glyphs::draw_filled_battery_glyph;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlyoutAction {
@@ -12,6 +12,8 @@ pub enum FlyoutAction {
     StyleCapsule,
     StyleRing,
     StyleCard,
+    AnchorLeft,
+    AnchorTray,
     ThemeDusk,
     ThemeMint,
     ThemeCloud,
@@ -35,6 +37,7 @@ pub struct FlyoutRenderOptions {
     pub scale: f32,
     pub low_threshold: u8,
     pub taskbar_style: TaskbarStyle,
+    pub taskbar_anchor: TaskbarAnchor,
     pub hovered: Option<FlyoutAction>,
     pub charge_phase: f32,
 }
@@ -46,9 +49,9 @@ pub fn compute_flyout_size(devices: &[&DeviceInfo], scale: f32) -> (i32, i32) {
     } else {
         shown as f32 * 64.0
     };
-    // 顶部栏 42 + 列表 + 分隔线 10 + 底部两行控制栏 74 + 边距 14
+    // 顶部栏 42 + 列表 + 分隔线 10 + 底部三行控制栏 106 + 边距 12
     let w = 312.0;
-    let h = 42.0 + rows_h + 10.0 + 74.0 + 12.0;
+    let h = 42.0 + rows_h + 10.0 + 106.0 + 12.0;
     ((w * scale).round() as i32, (h * scale).round() as i32)
 }
 
@@ -253,11 +256,9 @@ pub fn render_flyout(
                 }
 
                 let val_alpha = if dev.stale { 130u8 } else { 255u8 };
-                let accent = palette
-                    .battery_color(dev.level, dev.charging, opts.low_threshold)
-                    .with_alpha(val_alpha);
+                let is_low = dev.is_low_battery(opts.low_threshold);
 
-                // 图标胶囊底 + 线性设备图标
+                // 图标胶囊底 + 图标内液位填充设备图标
                 let icon_box_x = pad + 9.0 * s;
                 let icon_box_y = ry + (rh - 34.0 * s) * 0.5;
                 c.fill_round_rect(
@@ -272,26 +273,19 @@ pub fn render_flyout(
                         Color::rgba(255, 255, 255, 16)
                     },
                 );
-                draw_device_glyph(
+                draw_filled_battery_glyph(
                     c,
                     dev.kind,
-                    icon_box_x + 8.0 * s,
-                    icon_box_y + 8.0 * s,
-                    18.0 * s,
-                    1.7,
-                    palette.text_primary.with_alpha(val_alpha),
+                    icon_box_x + 6.0 * s,
+                    icon_box_y + 6.0 * s,
+                    22.0 * s,
+                    dev.level,
+                    dev.charging,
+                    is_low,
+                    palette.is_light,
+                    val_alpha,
+                    opts.charge_phase,
                 );
-                if dev.charging {
-                    let pulse = 0.65 + 0.35 * (opts.charge_phase * std::f32::consts::TAU).sin();
-                    c.fill_circle(
-                        icon_box_x + 28.5 * s,
-                        icon_box_y + 6.0 * s,
-                        2.8 * s,
-                        palette
-                            .accent_charging
-                            .with_alpha((pulse * 255.0).round() as u8),
-                    );
-                }
 
                 // 名称 + 状态副标题
                 let tx = pad + 51.0 * s;
@@ -328,8 +322,8 @@ pub fn render_flyout(
                     palette.text_secondary,
                 );
 
-                // 右侧大号百分比 + 圆角电量条
-                let pct_color = if dev.is_low_battery(opts.low_threshold) {
+                // 右侧清晰大号百分比（电量直观体现在左侧液位图标中，视觉更干净）
+                let pct_color = if is_low {
                     palette.accent_low.with_alpha(val_alpha)
                 } else if dev.charging {
                     palette.accent_charging.with_alpha(val_alpha)
@@ -338,38 +332,15 @@ pub fn render_flyout(
                 };
                 c.draw_text(
                     &dev.level_text(),
-                    pad + rw - 78.0 * s,
-                    ry + 8.0 * s,
-                    68.0 * s,
-                    26.0 * s,
-                    18.5 * s,
+                    pad + rw - 82.0 * s,
+                    ry,
+                    72.0 * s,
+                    rh,
+                    19.0 * s,
                     TextWeight::Bold,
                     TextAlign::Right,
                     pct_color,
                 );
-
-                let bar_w = 58.0 * s;
-                let bar_h = 4.0 * s;
-                let bar_x = pad + rw - bar_w - 10.0 * s;
-                let bar_y = ry + 41.0 * s;
-                c.fill_round_rect(bar_x, bar_y, bar_w, bar_h, 2.0 * s, palette.bar_track);
-                if let Some(pct) = dev.level {
-                    let fill_w = (bar_w * (pct.min(100) as f32 / 100.0)).max(bar_h).min(bar_w);
-                    c.fill_round_rect(bar_x, bar_y, fill_w, bar_h, 2.0 * s, accent);
-                    if dev.charging && fill_w > 12.0 * s {
-                        let sheen_w = (fill_w * 0.32).clamp(8.0 * s, 18.0 * s);
-                        let travel = (fill_w - sheen_w).max(0.0);
-                        let sx = bar_x + travel * opts.charge_phase;
-                        c.fill_round_rect(
-                            sx,
-                            bar_y,
-                            sheen_w,
-                            bar_h,
-                            2.0 * s,
-                            Color::rgba(255, 255, 255, 130),
-                        );
-                    }
-                }
 
                 hits.push(FlyoutHitZone {
                     x: pad,
@@ -382,7 +353,7 @@ pub fn render_flyout(
         }
 
         // ── 底部快捷控制栏 ──
-        let div_y = hf - 84.0 * s;
+        let div_y = hf - 116.0 * s;
         c.draw_line(
             pad,
             div_y,
@@ -397,7 +368,7 @@ pub fn render_flyout(
         let inner_w = wf - pad * 2.0;
         let gap = 6.0 * s;
         let chip_w = (inner_w - gap * 2.0) / 3.0;
-        let chip_h = 26.0 * s;
+        let chip_h = 25.0 * s;
         let style_btns = [
             ("现代胶囊", TaskbarStyle::Capsule, FlyoutAction::StyleCapsule),
             ("环内数字", TaskbarStyle::Ring, FlyoutAction::StyleRing),
@@ -438,8 +409,50 @@ pub fn render_flyout(
             });
         }
 
-        // 第二行：左侧 4 枚主题色圆点 + 右侧「悬浮卡片」与「退出」快捷按钮
-        let row2_y = row1_y + chip_h + 10.0 * s;
+        // 第二行：任务栏位置一键切换（靠左空位 / 托盘左侧，另支持直接按住胶囊左右拖动）
+        let row_pos_y = row1_y + chip_h + 7.0 * s;
+        let pos_w = (inner_w - gap) * 0.5;
+        let pos_btns = [
+            ("位置：任务栏左侧", TaskbarAnchor::Left, FlyoutAction::AnchorLeft),
+            ("位置：托盘左侧（可拖动）", TaskbarAnchor::Tray, FlyoutAction::AnchorTray),
+        ];
+        for (i, (label, anc, act)) in pos_btns.iter().enumerate() {
+            let bx = pad + i as f32 * (pos_w + gap);
+            let active = opts.taskbar_anchor == *anc;
+            let hov = opts.hovered == Some(*act);
+            let bg = if active {
+                palette.accent.with_alpha(if palette.is_light { 42 } else { 56 })
+            } else if hov {
+                card_hover_bg
+            } else {
+                card_bg
+            };
+            c.fill_round_rect(bx, row_pos_y, pos_w, chip_h, 7.5 * s, bg);
+            if active {
+                c.stroke_round_rect(bx + 0.5, row_pos_y + 0.5, pos_w - 1.0, chip_h - 1.0, 7.5 * s, 1.2 * s, palette.accent);
+            }
+            c.draw_text(
+                label,
+                bx,
+                row_pos_y,
+                pos_w,
+                chip_h,
+                10.5 * s,
+                if active { TextWeight::SemiBold } else { TextWeight::Normal },
+                TextAlign::Center,
+                palette.text_primary,
+            );
+            hits.push(FlyoutHitZone {
+                x: bx,
+                y: row_pos_y,
+                w: pos_w,
+                h: chip_h,
+                action: *act,
+            });
+        }
+
+        // 第三行：左侧 4 枚主题色圆点 + 右侧「悬浮卡片」与「退出」快捷按钮
+        let row2_y = row_pos_y + chip_h + 9.0 * s;
         let theme_dots = [
             (ThemePalette::DUSK, FlyoutAction::ThemeDusk),
             (ThemePalette::MINT, FlyoutAction::ThemeMint),

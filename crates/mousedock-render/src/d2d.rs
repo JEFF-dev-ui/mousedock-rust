@@ -5,9 +5,9 @@ use mousedock_core::theme::Color;
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW,
-    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
-    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
+    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Brush, ID2D1DCRenderTarget, ID2D1Factory, ID2D1LinearGradientBrush,
@@ -412,6 +412,55 @@ impl<'a> Canvas<'a> {
             let _ = sink.Close();
             self.rt
                 .DrawGeometry(&geo, &b, stroke, self.renderer.round_stroke());
+        }
+    }
+
+    pub fn push_clip_rect(&self, x: f32, y: f32, w: f32, h: f32) {
+        let rect = D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + w.max(0.0),
+            bottom: y + h.max(0.0),
+        };
+        unsafe {
+            self.rt
+                .PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+    }
+
+    pub fn pop_clip(&self) {
+        unsafe {
+            self.rt.PopAxisAlignedClip();
+        }
+    }
+
+    pub fn fill_polyline(&self, points: &[(f32, f32)], color: Color) {
+        if points.len() < 3 {
+            return;
+        }
+        let Some(b) = self.brush(color) else {
+            return;
+        };
+        unsafe {
+            let Ok(geo) = self.renderer.factory().CreatePathGeometry() else {
+                return;
+            };
+            let Ok(sink) = geo.Open() else {
+                return;
+            };
+            sink.BeginFigure(
+                D2D_POINT_2F {
+                    x: points[0].0,
+                    y: points[0].1,
+                },
+                D2D1_FIGURE_BEGIN_FILLED,
+            );
+            for &(x, y) in &points[1..] {
+                sink.AddLine(D2D_POINT_2F { x, y });
+            }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            let _ = sink.Close();
+            self.rt.FillGeometry(&geo, &b, None);
         }
     }
 

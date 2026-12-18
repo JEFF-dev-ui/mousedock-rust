@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 
 use mousedock_core::theme::Color;
-use mousedock_core::{AppSettings, DeviceInfo, SurfaceMode, TaskbarStyle, ThemePalette};
+use mousedock_core::{AppSettings, DeviceInfo, SurfaceMode, TaskbarAnchor, TaskbarStyle, ThemePalette};
 use mousedock_render::d2d::{SoftwareRenderer, TextAlign, TextWeight};
 use mousedock_render::disable_ime;
 use windows::core::PCWSTR;
@@ -39,6 +39,8 @@ pub const ACT_TB_CAPSULE: usize = 9;
 pub const ACT_TB_RING: usize = 10;
 pub const ACT_TB_CARD: usize = 11;
 pub const ACT_TOGGLE_CONT_RING: usize = 12;
+pub const ACT_TB_ANCHOR_LEFT: usize = 13;
+pub const ACT_TB_ANCHOR_TRAY: usize = 14;
 
 pub const ACT_THEME_DUSK: usize = 20;
 pub const ACT_THEME_MINT: usize = 21;
@@ -63,7 +65,7 @@ pub const ACT_DEVICE_TOGGLE_VISIBLE: usize = 60;
 pub const ACT_DEVICE_TOGGLE_RECOG: usize = 61;
 
 const BASE_W: i32 = 540;
-const BASE_H: i32 = 620;
+const BASE_H: i32 = 656;
 
 fn wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -377,6 +379,42 @@ fn render_and_build_hits(st: &mut SettingsWindowState, width: i32, height: i32, 
             if settings.continuous_battery_ring { "连续整环" } else { "三段刻度" },
             settings.continuous_battery_ring,
             ACT_TOGGLE_CONT_RING,
+            0,
+        );
+
+        y += 34.0 * s;
+        let tb_anchor = settings.resolved_taskbar_anchor();
+        let aw = (inner_w - gap) * 0.5;
+        draw_chip(
+            c,
+            &mut hits,
+            &palette,
+            s,
+            pad,
+            y,
+            aw,
+            28.0 * s,
+            "任务栏位置：左侧空位（推荐）",
+            tb_anchor == TaskbarAnchor::Left,
+            ACT_TB_ANCHOR_LEFT,
+            0,
+        );
+        draw_chip(
+            c,
+            &mut hits,
+            &palette,
+            s,
+            pad + aw + gap,
+            y,
+            aw,
+            28.0 * s,
+            if tb_anchor == TaskbarAnchor::Custom {
+                "任务栏位置：自定义（可按住拖动）"
+            } else {
+                "任务栏位置：托盘左侧（支持拖动）"
+            },
+            tb_anchor == TaskbarAnchor::Tray || tb_anchor == TaskbarAnchor::Custom,
+            ACT_TB_ANCHOR_TRAY,
             0,
         );
 

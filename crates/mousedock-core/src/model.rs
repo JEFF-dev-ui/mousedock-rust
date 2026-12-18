@@ -105,6 +105,36 @@ impl TaskbarStyle {
     }
 }
 
+/// 任务栏电量胶囊停靠位置模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskbarAnchor {
+    /// 停靠在任务栏最左侧空位（Win11 居中任务栏黄金空位，不遮挡应用图标）。
+    Left,
+    /// 停靠在系统托盘左侧。
+    Tray,
+    /// 自由拖动定位（记住用户拖拽后的自定义水平位置）。
+    Custom,
+}
+
+impl TaskbarAnchor {
+    pub fn from_setting(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "left" => Self::Left,
+            "custom" => Self::Custom,
+            _ => Self::Tray,
+        }
+    }
+
+    pub fn as_setting(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Tray => "tray",
+            Self::Custom => "custom",
+        }
+    }
+}
+
 /// 一次经过协议校验后的电量读数。
 ///
 /// 严守项目红线：`level` 必须是经过已验证帧解析的 `0..=100` 值，绝不从未验证字节推断。
