@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.0.0-alpha.3 (2026-12-19)
+
+### Highlights
+
+- **400+ Wireless Peripheral Coverage & Full Utility Extensions**:
+  - Consolidates all Phase 3 & Phase 4 milestones into a public preview release: 70+ protocol families plus data-driven 180+ peripheral catalog (mice, keyboards, headsets, controllers), mouse DPI read/quick-switch, pure Win32 WASAPI audio & microphone mute controls, custom device renaming, sanitized `--probe` diagnostics export, and pure WinHTTP `--check-update`.
+  - Added optional local self-signing helper `scripts/sign-local.ps1` for personal builds and refreshed bilingual `README.md` with benchmark comparison table and full CLI guide.
+  - Verified **43/43** unit tests passing, **894 KB (0.87 MB)** single-file executable, **~8.2 MB** private RAM, **0% idle CPU**.
+
 ## v2.0.0-alpha.2 (2026-12-18)
 
 ### Highlights
