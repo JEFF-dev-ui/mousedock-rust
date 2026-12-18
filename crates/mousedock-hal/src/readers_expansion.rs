@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use mousedock_core::{BatteryReading, DeviceKind};
+use mousedock_protocol::additional::{self, AddFamily, AdditionalProfile};
 use mousedock_protocol::headset_expansion::{
     self, ArctisProfile, ExtraHeadsetFamily, HeadsetDecodeResult,
 };
@@ -1183,6 +1184,39 @@ pub(crate) fn query_extra_headset(
             }
             Mhub => col.caps.usage_page >= 0xFF00 && io64,
             Zhou => path_has_mi(&col.path, 3) && io64,
+            RogStrixGo => {
+                path_has_mi(&col.path, 3)
+                    && col.caps.usage_page == 0xFF00
+                    && col.caps.usage == 1
+                    && col.caps.feature_len == 64
+            }
+            LogiCenturion | LogiG325 => {
+                let mi = if pid == 0x0B35 { 5 } else { 3 };
+                path_has_mi(&col.path, mi)
+                    && col.caps.usage_page == 0xFFA0
+                    && col.caps.usage == 1
+                    && io64
+            }
+            AstroGen3 | AstroGen4 => {
+                matches!(col.caps.usage_page, 0xFF32 | 0xFF31)
+                    && col.caps.usage == 0x74
+                    && io64
+            }
+            RazerNariStatus => {
+                col.caps.usage_page == 0xFF00
+                    && col.caps.usage == 1
+                    && col.caps.feature_len == 64
+                    && (pid != 0x051C || path_has_mi(&col.path, 5))
+            }
+            RazerKrakenV4 => col.caps.usage_page == 0xFF14 && col.caps.usage == 1 && io64,
+            RazerBlackSharkV3X => path_has_mi(&col.path, 0) && col.caps.feature_len == 64,
+            FractalScape => col.caps.usage_page == 0xFF00 && col.caps.usage == 1 && io64,
+            AulaA7Pro => {
+                path_has_mi(&col.path, 0)
+                    && col.caps.usage_page == 0xFF90
+                    && col.caps.usage == 1
+                    && io64
+            }
         };
         if !ch_ok {
             continue;
@@ -1344,6 +1378,180 @@ pub(crate) fn query_extra_headset(
                     }
                     found
                 }
+            }
+            RogStrixGo => {
+                let mut req = [0u8; 64];
+                req[..9].copy_from_slice(&[0xFF, 0x0A, 0x00, 0xFD, 0x04, 0x12, 0xF1, 0x02, 0x05]);
+                let mut found = None;
+                for _ in 0..3 {
+                    if let Some(raw) = feature_exchange(&handle, &req, 2, 45, |b| {
+                        b.len() >= 13 && b[1] != 1 && headset_expansion::decode_rog_strix_go(b).is_some()
+                    }) {
+                        found = headset_expansion::decode_rog_strix_go(&raw);
+                        if found.is_some() {
+                            break;
+                        }
+                    }
+                }
+                found
+            }
+            LogiCenturion => {
+                let rid = if pid == 0x0AF7 { 0x51u8 } else { 0x50u8 };
+                const SW_ID: u8 = 0x0B;
+                let root_req = headset_expansion::build_centurion_frame(rid, &[0, SW_ID, 0, 3]);
+                let root = output_exchange(&handle, &root_req, 64, 800, |b| {
+                    headset_expansion::centurion_payload(rid, b)
+                        .map(|p| p.len() >= 3 && p[0] == 0 && p[1] == SW_ID && p[2] > 0 && p[2] < 0xFF)
+                        .unwrap_or(false)
+                });
+                let Some(bridge) = root
+                    .as_deref()
+                    .and_then(|r| headset_expansion::centurion_payload(rid, r))
+                    .map(|p| p[2])
+                else {
+                    continue;
+                };
+                let read_bridge = |idx: u8, args: &[u8]| -> Option<Vec<u8>> {
+                    let mut pay = vec![bridge, 0x11, 0, (args.len() + 3) as u8, 0, idx, SW_ID];
+                    pay.extend_from_slice(args);
+                    let req = headset_expansion::build_centurion_frame(rid, &pay);
+                    let resp = output_exchange(&handle, &req, 64, 800, |b| {
+                        headset_expansion::centurion_payload(rid, b)
+                            .map(|p| {
+                                p.len() >= 8
+                                    && p[0] == bridge
+                                    && p[1] == 0x10
+                                    && p[4] == 0
+                                    && p[5] == idx
+                                    && p[6] == SW_ID
+                            })
+                            .unwrap_or(false)
+                    })?;
+                    headset_expansion::centurion_payload(rid, &resp).map(|p| p.to_vec())
+                };
+                let lookup = read_bridge(0, &[1, 4]);
+                let Some(bat_idx) = lookup.and_then(|p| (p[7] > 0 && p[7] < 0xFF).then_some(p[7]))
+                else {
+                    continue;
+                };
+                read_bridge(bat_idx, &[]).and_then(|p| {
+                    if p[7] <= 100 {
+                        let chg = p.get(9).copied().map(|c| c == 1 || c == 2).unwrap_or(false);
+                        BatteryReading::verified(p[7], chg)
+                    } else {
+                        None
+                    }
+                })
+            }
+            LogiG325 => {
+                let mut req = [0u8; 64];
+                req[..11].copy_from_slice(&[0x50, 0x23, 0x0B, 0, 3, 0x1A, 0, 3, 0, 7, 0x0A]);
+                output_exchange(&handle, &req, 64, 1000, |b| {
+                    headset_expansion::decode_logi_g325(b).is_some()
+                })
+                .and_then(|r| headset_expansion::decode_logi_g325(&r))
+            }
+            AstroGen3 | AstroGen4 => {
+                let poll_astro = |cmd: u8, check: fn(&[u8]) -> bool| {
+                    let req = headset_expansion::build_astro_req(cmd);
+                    output_exchange(&handle, &req, 64, 800, |b| {
+                        b.len() == 64 && b[0] == 2 && b[1] == 2 && check(b)
+                    })
+                };
+                let linked = || {
+                    poll_astro(0x54, |r| (r[2] & 0x3F) != 0)
+                        .map(|r| (r[3] & 2) != 0)
+                        .unwrap_or(false)
+                };
+                if !linked() {
+                    return None;
+                }
+                let gen3 = family == AstroGen3;
+                let off = if gen3 { 17 } else { 3 };
+                let bat = if gen3 {
+                    poll_astro(0x72, |r| {
+                        (r[17] & 0x7F) <= 100 && (r[2] & 0x3F) >= 16 && r[15] == 2 && r[16] == 4
+                    })
+                } else {
+                    poll_astro(0x7C, |r| (r[3] & 0x7F) <= 100)
+                };
+                if !linked() {
+                    return None;
+                }
+                bat.and_then(|b| BatteryReading::verified(b[off] & 0x7F, (b[off] & 0x80) != 0))
+            }
+            RazerNariStatus => {
+                let mut req = [0u8; 64];
+                req[..9].copy_from_slice(&[0xFF, 0x0A, 0x00, 0xFD, 0x04, 0x12, 0xF1, 0x02, 0x05]);
+                feature_exchange(&handle, &req, 5, 95, |b| {
+                    headset_expansion::decode_razer_nari_status(b).is_some()
+                })
+                .and_then(|r| headset_expansion::decode_razer_nari_status(&r))
+            }
+            RazerKrakenV4 => {
+                let seq = KB_SEQ.fetch_add(1, Ordering::Relaxed);
+                let query = |s: u8, chg: bool| -> Option<u8> {
+                    let mut f = [0u8; 64];
+                    f[0] = 2;
+                    f[2] = 0x60 | (s & 0x1F);
+                    f[6] = 4;
+                    f[9] = 0x80;
+                    f[10] = if chg { 0x2A } else { 0x21 };
+                    f[62] = f[..62].iter().fold(0u8, |a, &x| a ^ x);
+                    let resp = output_exchange(&handle, &f, 64, 800, |r| {
+                        r.len() == 64
+                            && r[0] == f[0]
+                            && r[2] == f[2]
+                            && r[8] == 0x80
+                            && r[9] == 0x80
+                            && r[10] == f[10]
+                            && r[11] == 1
+                            && (1..=48).contains(&r[12])
+                    })?;
+                    Some(resp[13])
+                };
+                let lvl = query(seq, false).filter(|&v| v <= 100);
+                lvl.and_then(|l| {
+                    let chg = query(seq.wrapping_add(1), true) == Some(1);
+                    BatteryReading::verified(l, chg)
+                })
+            }
+            RazerBlackSharkV3X => {
+                let seq = KB_SEQ.fetch_add(1, Ordering::Relaxed);
+                let mut f = [0u8; 64];
+                f[0] = 7;
+                f[2] = seq;
+                f[6] = 2;
+                f[7] = 7;
+                f[8] = 0x80;
+                f[62] = f[3..61].iter().fold(0u8, |a, &x| a ^ x);
+                let raw = feature_exchange(&handle, &f, 3, 60, |r| {
+                    r.len() == 64 && r[0] == 7 && r[1] == 2 && r[2] == seq && r[7] == 7 && r[8] == 0x80
+                });
+                raw.and_then(|r| {
+                    let lvl = r[10];
+                    if lvl <= 100 && !(pid == 0x057C && lvl == 0) {
+                        BatteryReading::verified(lvl, false)
+                    } else {
+                        None
+                    }
+                })
+            }
+            FractalScape => {
+                let mut req = [0u8; 64];
+                req[..3].copy_from_slice(&[2, 0xF1, 0x21]);
+                output_exchange(&handle, &req, 64, 900, |r| {
+                    r.len() >= 16 && r[..4] == [2, 0xF1, 0x21, 0] && r[15] <= 100
+                })
+                .and_then(|r| BatteryReading::verified(r[15], false))
+            }
+            AulaA7Pro => {
+                let mut req = [0u8; 64];
+                req[..3].copy_from_slice(&[0x55, 0x65, 1]);
+                output_exchange(&handle, &req, 64, 900, |r| {
+                    r.len() >= 4 && r[0] == 0x55 && r[1] == 0x65 && r[2] <= 100 && (r[3] == 0 || r[3] == 2)
+                })
+                .and_then(|r| BatteryReading::verified(r[2], false))
             }
         };
 
@@ -1957,6 +2165,305 @@ pub(crate) fn query_keyboard_expansion(
             out.device_name = model_name.map(String::from);
             out.kind_override = Some(DeviceKind::Keyboard);
             out.transport_override = Some(if family == PmoCable { "有线" } else { "2.4G" });
+            return Some(out);
+        }
+    }
+    None
+}
+
+// ── 数据驱动 180+ 机型扩展外设统一引擎 (AdditionalPeripheralPower) ────────────
+
+static ADD_SEQ: AtomicU8 = AtomicU8::new(1);
+
+fn matches_additional_channel(prof: &AdditionalProfile, c: &HidCollection) -> bool {
+    use AddFamily::*;
+    if !path_has_mi(&c.path, prof.iface as i32) {
+        return false;
+    }
+    let page = c.caps.usage_page;
+    let usage = c.caps.usage;
+    let inp = c.caps.input_len as usize;
+    let out = c.caps.output_len as usize;
+    let feat = c.caps.feature_len as usize;
+    let exp_out = if prof.report_len > 0 {
+        prof.report_len as usize
+    } else {
+        prof.family.default_out_len()
+    };
+
+    let len_ok = if prof.family.is_feature_only() {
+        feat == exp_out
+    } else if prof.family == AlienwareBoard {
+        inp == exp_out && feat == exp_out
+    } else {
+        match prof.family {
+            CoolerMaster => inp == out && matches!(inp, 33 | 65),
+            AeroxMouse => inp == out && matches!(inp, 64 | 65),
+            ArctisLegacy => matches!(inp, 8 | 64) && matches!(out, 8 | 64),
+            ArctisNine => matches!(inp, 13 | 65) && matches!(out, 13 | 65),
+            HyperXFlightPs => inp == 20 && matches!(out, 20 | 52),
+            HyperXFlightS => (8..=64).contains(&inp) && (16..=64).contains(&out),
+            HechiMouse => matches!(inp, 64 | 128) && (out == inp || (inp == 64 && matches!(out, 128 | 256))),
+            _ => inp == exp_out && out == exp_out,
+        }
+    };
+    if !len_ok {
+        return false;
+    }
+    match prof.family {
+        Compx => page == 0xFF02 && usage == 2 && feat == 0,
+        Cherry | Evision | CherryK63 => page == 0xFF1C && usage == 0x92,
+        Sonix | Gsky | RainyV2 | Alumix | Ganss | Urx => page == 0xFF60 && usage == 0x61,
+        Kc2 => page == 0xFFC1 && usage == 1 && feat == 0,
+        NuPhyIo => page == 1 && usage == 0 && feat == 0,
+        Semico | HecateWired => page == 0xFF02 && usage == 2,
+        Aula55 | MchoseTurboHeadset | XiberiaActions => page == 0xFF90 && usage == 1,
+        Xiberia55 => matches!(page, 0xFF90 | 0xFF82) && usage == 1,
+        RazerMediaTek | RazerWiredHeadset => page == 0xFF14 && usage == 1,
+        BragiHeadset => page == 0xFF42 && feat == 0,
+        G533 | ArctisLegacy => page == 0xFF43 && usage == 0x0202,
+        Sinowealth => {
+            if prof.vid == 0x258A {
+                matches!(page, 0xFFA0 | 0xFFFF)
+            } else {
+                page == 0xFFFF && usage == 0
+            }
+        }
+        RkMg6 => page == if prof.wired { 0xFFF2 } else { 0xFF00 } && usage == 1,
+        CherryM50 | HechiMouse => page == 0xFFA0 && usage == 2,
+        CoolerMaster => page == 0xFF0A && feat == 0,
+        RazerBoard => page >= 0xFF00 || (page == 1 && usage == 6),
+        DareuBoard | DareuMouse => page == 0x000C && usage == 1,
+        AlienwareBoard | RogBoard | RogHeadset | ArctisNine | HyperXMouse => {
+            page == 0xFF00 && usage == 1
+        }
+        AjazzBoard | AulaHfdBoard => page == 0xFF68 && usage == 0x61,
+        NordicMouse => page == 0xFF0A && usage == 1 && feat == 0,
+        VgnHubMouse => page == 0xFF01 && usage == 0x10 && feat == 0,
+        AeroxMouse => page == 0xFFC0 && usage == 1 && feat == 0,
+        XiaomiGamingMouse => page == 0xFFEF && matches!(usage, 0 | 1),
+        HfdDeviceInfo => {
+            if prof.pid == 0xFEFC {
+                page == 0xFF80 && usage == 1
+            } else {
+                page == 0xFF60 && usage == 0x61
+            }
+        }
+        RongyuanBoard => page == 0xFFFF && usage == 2,
+        CorsairK65 => page == 0xFF42 && usage == 1 && feat == 0,
+        HyperXFlight | HyperXFlightPs => page == 0xFF90 && usage == 0x0303,
+        HyperXFlightS => page == 0xFF13 && usage == 1,
+        Endgame4k => page == 0xFF01 && usage == 2,
+        SavageMouse => page == 0xFF02 && usage == 1 && feat == 0,
+        VaxeePower => page == 0xFF05 && usage == 1,
+    }
+}
+
+pub(crate) fn query_additional(
+    prof: &'static AdditionalProfile,
+    collections: &[HidCollection],
+) -> Option<VendorQueryOutput> {
+    use AddFamily::*;
+    for col in collections {
+        if !matches_additional_channel(prof, col) {
+            continue;
+        }
+        let out_len = if prof.family.is_feature_only() {
+            col.caps.feature_len as usize
+        } else {
+            col.caps.output_len as usize
+        };
+        let in_len = col.caps.input_len as usize;
+        let wait_ms = match prof.family {
+            Evision | RainyV2 => 1800,
+            RogHeadset => 1200,
+            _ => 800,
+        };
+
+        let mut model_override: Option<&'static str> = Some(prof.model);
+        let reading: Option<BatteryReading> = if prof.family.is_feature_only() {
+            let Some(handle) = HidHandle::open_rw_sync(&col.path) else {
+                continue;
+            };
+            let delay = match prof.family {
+                Endgame4k => 140,
+                Sinowealth => 180,
+                DareuBoard | DareuMouse => 35,
+                _ => 90,
+            };
+            let attempts = if prof.family == VaxeePower { 6 } else { 3 };
+            let poll_feat = |arg: u8| -> Option<Vec<u8>> {
+                let req = additional::build_request(prof, out_len, arg);
+                feature_exchange(&handle, &req, attempts, delay, |b| {
+                    b.len() == out_len && additional::decode(prof, &req, b).is_some()
+                })
+            };
+            match prof.family {
+                Endgame4k => {
+                    let req_id = additional::build_request(prof, out_len, 0x0E);
+                    let id1 = feature_exchange(&handle, &req_id, 3, delay, |b| {
+                        additional::endgame_paired_model(b).is_some()
+                    })
+                    .and_then(|b| additional::endgame_paired_model(&b))?;
+                    let _r1 = poll_feat(0xB4)?;
+                    let r2_raw = poll_feat(0xB4)?;
+                    let id2 = feature_exchange(&handle, &req_id, 3, delay, |b| {
+                        additional::endgame_paired_model(b).is_some()
+                    })
+                    .and_then(|b| additional::endgame_paired_model(&b))?;
+                    if id1 != id2 {
+                        return None;
+                    }
+                    model_override = Some(id1);
+                    let req_b = additional::build_request(prof, out_len, 0xB4);
+                    additional::decode(prof, &req_b, &r2_raw)
+                }
+                RazerBoard => {
+                    let _first = poll_feat(0x80)?;
+                    let chg_req = additional::build_request(prof, out_len, 0x84);
+                    let chg = feature_exchange(&handle, &chg_req, 3, delay, |b| {
+                        b.len() == 91 && b[1] == 2 && b[8] == 0x84 && b[10] <= 1
+                    });
+                    let second_raw = poll_feat(0x80)?;
+                    let req_b = additional::build_request(prof, out_len, 0x80);
+                    let mut r = additional::decode(prof, &req_b, &second_raw)?;
+                    if let Some(c) = chg {
+                        r.charging = c[10] == 1;
+                    }
+                    Some(r)
+                }
+                VaxeePower => {
+                    let _first = poll_feat(0x0B)?;
+                    let chg_req = additional::build_request(prof, out_len, 0x10);
+                    let chg = feature_exchange(&handle, &chg_req, 4, delay, |b| {
+                        b.len() >= 6 && b[0] == 0x0E && b[1] == 0xA5 && b[2] == 0x10 && b[5] <= 1
+                    });
+                    let second_raw = poll_feat(0x0B)?;
+                    let req_b = additional::build_request(prof, out_len, 0x0B);
+                    let mut r = additional::decode(prof, &req_b, &second_raw)?;
+                    if let Some(c) = chg {
+                        r.charging = c[5] == 1;
+                    }
+                    Some(r)
+                }
+                _ => {
+                    let req = additional::build_request(prof, out_len, 0);
+                    let _r1 = feature_exchange(&handle, &req, attempts, delay, |b| {
+                        b.len() == out_len && additional::decode(prof, &req, b).is_some()
+                    })?;
+                    let r2 = feature_exchange(&handle, &req, attempts, delay, |b| {
+                        b.len() == out_len && additional::decode(prof, &req, b).is_some()
+                    })?;
+                    additional::decode(prof, &req, &r2)
+                }
+            }
+        } else {
+            let Some(handle) = HidHandle::open_rw_overlapped(&col.path) else {
+                continue;
+            };
+            let poll_io = |arg: u8| -> Option<BatteryReading> {
+                let req = additional::build_request(prof, out_len, arg);
+                if prof.family == AlienwareBoard {
+                    if !handle.set_feature(&req) {
+                        return None;
+                    }
+                    let resp = wait_report(&handle, in_len, wait_ms, |b| {
+                        additional::decode(prof, &req, b).is_some()
+                    })?;
+                    return additional::decode(prof, &req, &resp);
+                }
+                let resp = output_exchange(&handle, &req, in_len, wait_ms, |b| {
+                    b != req.as_slice() && additional::decode(prof, &req, b).is_some()
+                })?;
+                additional::decode(prof, &req, &resp)
+            };
+
+            match prof.family {
+                CherryK63 => {
+                    let gate_req = additional::build_request(prof, out_len, 0xAA);
+                    let gate = output_exchange(&handle, &gate_req, in_len, wait_ms, |b| {
+                        b.len() >= 9 && b[0] == 4 && b[3] == 0xAA && b[7] == 0 && (b[8] == 0 || b[8] == 0xFF)
+                    })?;
+                    if gate[8] != 0xFF {
+                        return None;
+                    }
+                    let _r1 = poll_io(0x9A)?;
+                    poll_io(0x9A)
+                }
+                Evision => {
+                    let s1 = ADD_SEQ.fetch_add(2, Ordering::Relaxed) | 1;
+                    let s2 = s1.wrapping_add(1);
+                    let _r1 = poll_io(s1)?;
+                    poll_io(s2)
+                }
+                HfdDeviceInfo if prof.vid == 0x05AC => {
+                    if poll_io(0x20).is_some() {
+                        poll_io(0x20)
+                    } else {
+                        let _r1 = poll_io(0)?;
+                        poll_io(0)
+                    }
+                }
+                ArctisLegacy if prof.variant == 2 => {
+                    let conn_req = additional::build_request(prof, out_len, 0x14);
+                    let _ok = output_exchange(&handle, &conn_req, in_len, wait_ms, |b| {
+                        b.len() >= 3 && b[0] == 6 && b[1] == 0x14 && b[2] == 3
+                    })?;
+                    let _r1 = poll_io(0)?;
+                    poll_io(0)
+                }
+                RogHeadset if prof.variant != 0x12 => {
+                    let _r1 = poll_io(0)?;
+                    let chg_req = additional::build_request(prof, out_len, 8);
+                    let chg = output_exchange(&handle, &chg_req, in_len, wait_ms, |b| {
+                        b.len() >= 7
+                            && b[0] == 0xCC
+                            && b[1] == 0x12
+                            && b[2] == 8
+                            && b[5] <= 1
+                            && !(b[5] == 0xFF && b[6] == 0xAA)
+                    });
+                    let mut r2 = poll_io(0)?;
+                    if let Some(c) = chg {
+                        r2.charging = c[5] == 1;
+                    }
+                    Some(r2)
+                }
+                RazerMediaTek => {
+                    let _r1 = poll_io(0x21)?;
+                    let mut r2 = poll_io(0x21)?;
+                    if prof.variant == 0 {
+                        let chg_req = additional::build_request(prof, out_len, 0x2A);
+                        if let Some(c) = output_exchange(&handle, &chg_req, in_len, wait_ms, |b| {
+                            b.len() == 64 && b[0] == 2 && b[10] == 0x2A && b[13] <= 1
+                        }) {
+                            r2.charging = c[13] == 1;
+                        }
+                    }
+                    Some(r2)
+                }
+                BragiHeadset => {
+                    let _r1 = poll_io(0x0F)?;
+                    poll_io(0x0F)
+                }
+                Ganss | AlienwareBoard | AjazzBoard | RazerWiredHeadset => poll_io(0),
+                _ => {
+                    let _r1 = poll_io(0)?;
+                    poll_io(0)
+                }
+            }
+        };
+
+        if let Some(r) = reading {
+            let mut out = VendorQueryOutput::from_reading(
+                r,
+                HandledBy::AdditionalPeripheral,
+                format!("扩展外设表 ({:?})", prof.family),
+                format!("vid=0x{:04X} pid=0x{:04X}", prof.vid, prof.pid),
+            );
+            out.device_name = model_override.map(String::from);
+            out.kind_override = Some(prof.family.kind());
+            out.transport_override = Some(if prof.wired { "有线" } else { "2.4G" });
             return Some(out);
         }
     }

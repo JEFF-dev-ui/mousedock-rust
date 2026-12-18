@@ -210,6 +210,16 @@ pub enum ExtraHeadsetFamily {
     Mhub,
     V9Pro,
     Zhou,
+    RogStrixGo,
+    LogiCenturion,
+    LogiG325,
+    AstroGen3,
+    AstroGen4,
+    RazerNariStatus,
+    RazerKrakenV4,
+    RazerBlackSharkV3X,
+    FractalScape,
+    AulaA7Pro,
 }
 
 pub fn find_extra_headset(
@@ -224,6 +234,25 @@ pub fn find_extra_headset(
         (0x1532, 0x0577 | 0x101B) => Some((RazerV3Pro, "Razer BlackShark V3 Pro")),
         (0x1532, 0x057A) => Some((RazerV3Passive, "Razer BlackShark V3")),
         (0x0B05, 0x1AFA | 0x1B84) => Some((RogHeadset, "ROG Wireless Headset")),
+        (0x0B05, 0x18D6) => Some((RogStrixGo, "ROG Strix Go 2.4")),
+        (0x0B05, 0x194F) => Some((RogStrixGo, "ROG Strix Go 2.4 Electro Punk")),
+        (0x046D, 0x0AF7) => Some((LogiCenturion, "Logitech G PRO X 2 LIGHTSPEED")),
+        (0x046D, 0x0B18) => Some((LogiCenturion, "Logitech G522 LIGHTSPEED")),
+        (0x046D, 0x0B35) => Some((LogiCenturion, "Logitech ASTRO A20 X")),
+        (0x046D, 0x0B21) => Some((LogiG325, "Logitech G325 LIGHTSPEED")),
+        (0x9886, 0x002C | 0x002A | 0x002D) => Some((AstroGen4, "ASTRO A50 Gen 4")),
+        (0x9886, 0x0015 | 0x0014 | 0x0018 | 0x001D | 0x0026) => {
+            Some((AstroGen3, "ASTRO A50 Gen 3"))
+        }
+        (0x1532, 0x051C) => Some((RazerNariStatus, "Razer Nari")),
+        (0x1532, 0x051E) => Some((RazerNariStatus, "Razer Nari Essential")),
+        (0x1532, 0x0536) => Some((RazerNariStatus, "Razer Barracuda X (2021)")),
+        (0x1532, 0x056C) => Some((RazerKrakenV4, "Razer Kraken V4")),
+        (0x1532, 0x057D | 0x057C) => Some((RazerBlackSharkV3X, "Razer BlackShark V3 X HyperSpeed")),
+        (0x36BC, 0x0001) => Some((FractalScape, "Fractal Scape")),
+        (0x38A6, 0x0001) if product.trim().eq_ignore_ascii_case("AULA-A7Pro") => {
+            Some((AulaA7Pro, "AULA A7 Pro"))
+        }
         (0x373B, 0x1262 | 0x12D6) => Some((AtkN9V2, "ATK N9 V2")),
         (0x3837, 0x600A) => Some((Bolutek, "MCHOSE Wireless Headset")),
         (0x3837, 0x6011 | 0x6013) => Some((Mhub, "MCHOSE Wireless Headset")),
@@ -383,6 +412,108 @@ pub fn decode_mhub_headset(raw: &[u8]) -> Option<BatteryReading> {
         return None;
     }
     BatteryReading::verified(raw[9] & 0x7F, false)
+}
+
+/// ROG Strix Go 2.4 (`0B05:18D6/194F`) Feature 0xFF 电压 4 档估算（跳过休眠缓存 `raw[1]==1`）。
+pub fn decode_rog_strix_go(raw: &[u8]) -> Option<BatteryReading> {
+    if raw.len() < 13
+        || raw[..9] != [0xFF, 0x1B, 5, 0xFE, 0x12, 4, 0x1F, 0x14, 1]
+        || !(1..=5).contains(&raw[10])
+    {
+        return None;
+    }
+    let mv = u16::from_le_bytes([raw[11], raw[12]]);
+    if !(3000..=4400).contains(&mv) {
+        return None;
+    }
+    let charging = (1..=4).contains(&raw[10]);
+    let (low, mid, high) = if charging {
+        (3970, 4060, 4110)
+    } else {
+        (3670, 3760, 3930)
+    };
+    let level = if mv <= low {
+        25
+    } else if mv <= mid {
+        50
+    } else if mv <= high {
+        75
+    } else {
+        100
+    };
+    BatteryReading::estimated(level, charging)
+}
+
+/// ASTRO A50 Gen 3 / Gen 4 无线基座查询帧。
+pub fn build_astro_req(cmd: u8) -> [u8; 64] {
+    let mut b = [0u8; 64];
+    b[0] = 2;
+    b[1] = cmd;
+    if cmd == 0x72 {
+        b[2] = 1;
+        b[3] = 1;
+    }
+    b
+}
+
+/// Logitech Centurion 桥接帧（G PRO X 2 / G522 / ASTRO A20 X）。
+pub fn build_centurion_frame(report_id: u8, payload: &[u8]) -> [u8; 64] {
+    let mut b = [0u8; 64];
+    if report_id == 0x51 {
+        b[0] = 0x51;
+        b[1] = (payload.len() + 1) as u8;
+        b[3..3 + payload.len()].copy_from_slice(payload);
+    } else {
+        b[0] = 0x50;
+        b[1] = 0x23;
+        b[2] = (payload.len() + 1) as u8;
+        b[4..4 + payload.len()].copy_from_slice(payload);
+    }
+    b
+}
+
+pub fn centurion_payload(report_id: u8, raw: &[u8]) -> Option<&[u8]> {
+    if raw.len() != 64 || raw[0] != report_id {
+        return None;
+    }
+    let prefix = if report_id == 0x51 { 1 } else { 2 };
+    if prefix == 2 && raw[1] != 0x23 {
+        return None;
+    }
+    let count = (raw[prefix] as usize).checked_sub(1)?;
+    if count >= 2 && prefix + 2 + count <= raw.len() {
+        Some(&raw[prefix + 2..prefix + 2 + count])
+    } else {
+        None
+    }
+}
+
+/// 解析 Razer Nari / Barracuda X 2021 Feature 0xFF 档位响应。
+pub fn decode_razer_nari_status(raw: &[u8]) -> Option<BatteryReading> {
+    if raw.len() < 15 || raw[..9] != [0xFF, 0x0F, 0x05, 0xFE, 0x12, 4, 0x1F, 8, 5] {
+        return None;
+    }
+    let mv = u16::from_be_bytes([raw[12], raw[13]]);
+    if !(2500..=5000).contains(&mv) {
+        return None;
+    }
+    match raw[11] {
+        6 if raw[14] == 100 => BatteryReading::verified(100, false),
+        1 | 2 | 3 if matches!(raw[14], 10 | 30 | 50 | 80 | 100) => {
+            BatteryReading::estimated(raw[14], false)
+        }
+        _ => None,
+    }
+}
+
+/// 解析 Logitech G325 LIGHTSPEED 64B 状态帧。
+pub fn decode_logi_g325(raw: &[u8]) -> Option<BatteryReading> {
+    const HDR: [u8; 11] = [0x50, 0x23, 0x0B, 0, 3, 0x10, 0, 6, 0, 7, 0x0A];
+    if raw.len() >= 14 && raw[..11] == HDR && (1..=100).contains(&raw[12]) {
+        BatteryReading::verified(raw[12], raw[13] == 2)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

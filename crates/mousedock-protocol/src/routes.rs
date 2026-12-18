@@ -1,8 +1,8 @@
 use mousedock_core::DeviceKind;
 
 use crate::{
-    compx, controllers, f75, headset_expansion, headsets, inphic, keyboard_expansion, mchose_kb,
-    mouse_expansion, rapoo, rk,
+    additional, compx, controllers, f75, headset_expansion, headsets, inphic, keyboard_expansion,
+    mchose_kb, mouse_expansion, rapoo, rk,
 };
 
 /// 最终接管设备的读取器标识（与原版 HandledBy 语义一致）。
@@ -31,6 +31,7 @@ pub enum HandledBy {
     ControllerHid,
     Inphic,
     MouseExpansion,
+    AdditionalPeripheral,
     Compx,
     RealTek,
     StatusFfff,
@@ -63,6 +64,7 @@ impl HandledBy {
             Self::ControllerHid => "ControllerHid",
             Self::Inphic => "Inphic",
             Self::MouseExpansion => "MouseExpansion",
+            Self::AdditionalPeripheral => "AdditionalPeripheral",
             Self::Compx => "Compx",
             Self::RealTek => "RealTek",
             Self::StatusFfff => "StatusFfff",
@@ -98,6 +100,7 @@ pub fn is_known(vid: u16, pid: u16, product: &str) -> bool {
         || controllers::find_family(vid, pid).is_some()
         || mouse_expansion::find_family(vid, pid, product).is_some()
         || inphic::is_device(vid, pid, product)
+        || additional::find_profile(vid, pid, product).is_some()
     {
         return true;
     }
@@ -220,6 +223,13 @@ pub fn find(vid: u16, pid: u16, product: &str) -> Option<DeviceRoute> {
             } else {
                 "2.4G"
             }),
+        });
+    }
+    if let Some(add) = additional::find_profile(vid, pid, product) {
+        return Some(DeviceRoute {
+            reader: HandledBy::AdditionalPeripheral,
+            kind: add.family.kind(),
+            transport: Some(if add.wired { "有线" } else { "2.4G" }),
         });
     }
     if vid == 0x391D && pid == 0x2A05 {

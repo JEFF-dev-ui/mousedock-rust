@@ -12,17 +12,21 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, EndPaint, InvalidateRect, PAINTSTRUCT, SRCCOPY,
+    BeginPaint, BitBlt, EndPaint, GetStockObject, InvalidateRect, DEFAULT_GUI_FONT, PAINTSTRUCT,
+    SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-    GetWindowLongPtrW, LoadCursorW, LoadIconW, PostMessageW, RegisterClassExW, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, CW_USEDEFAULT, GWLP_USERDATA, ICON_BIG,
-    ICON_SMALL, IDC_ARROW, SW_SHOW, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONUP, WM_PAINT, WM_SETICON, WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX,
-    WS_OVERLAPPED, WS_SYSMENU,
+    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, LoadCursorW, LoadIconW, PostMessageW, RegisterClassExW, SendMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, CW_USEDEFAULT,
+    GWLP_USERDATA, HMENU, ICON_BIG, ICON_SMALL, IDC_ARROW, MSG, SW_SHOW, WM_APP, WM_CLOSE,
+    WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_PAINT, WM_SETFONT,
+    WM_SETICON, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 pub const WM_SETTINGS_CLOSED: u32 = WM_APP + 10;
@@ -64,8 +68,11 @@ pub const ACT_TOGGLE_AUTOSTART: usize = 44;
 
 pub const ACT_REFRESH_DEVICES: usize = 50;
 pub const ACT_RESET_DEVICE_FILTERS: usize = 51;
+pub const ACT_EXPORT_DIAG: usize = 52;
+pub const ACT_CHECK_UPDATE: usize = 53;
 pub const ACT_DEVICE_TOGGLE_VISIBLE: usize = 60;
 pub const ACT_DEVICE_TOGGLE_RECOG: usize = 61;
+pub const ACT_DEVICE_RENAME: usize = 62;
 
 const BASE_W: i32 = 540;
 const BASE_H: i32 = 694;
@@ -531,7 +538,7 @@ fn render_and_build_hits(st: &mut SettingsWindowState, width: i32, height: i32, 
                     &label,
                     rx + 10.0 * s,
                     ry,
-                    rw - 156.0 * s,
+                    rw - 196.0 * s,
                     34.0 * s,
                     11.5 * s,
                     TextWeight::Medium,
@@ -539,31 +546,35 @@ fn render_and_build_hits(st: &mut SettingsWindowState, width: i32, height: i32, 
                     if dev.is_display_eligible() { palette.text_primary } else { palette.text_secondary },
                 );
 
+                draw_chip(c, &mut hits, &palette, s, rx + rw - 182.0 * s, ry + 4.0 * s, 46.0 * s, 26.0 * s, "改名", !dev.custom_name.is_empty(), ACT_DEVICE_RENAME, idx as isize);
+
                 let vis_lbl = if dev.hidden { "已隐藏" } else { "显示中" };
-                draw_chip(c, &mut hits, &palette, s, rx + rw - 142.0 * s, ry + 4.0 * s, 64.0 * s, 26.0 * s, vis_lbl, !dev.hidden, ACT_DEVICE_TOGGLE_VISIBLE, idx as isize);
+                draw_chip(c, &mut hits, &palette, s, rx + rw - 130.0 * s, ry + 4.0 * s, 58.0 * s, 26.0 * s, vis_lbl, !dev.hidden, ACT_DEVICE_TOGGLE_VISIBLE, idx as isize);
 
                 let rec_lbl = if dev.recognition_enabled { "识别中" } else { "已暂停" };
-                draw_chip(c, &mut hits, &palette, s, rx + rw - 72.0 * s, ry + 4.0 * s, 66.0 * s, 26.0 * s, rec_lbl, dev.recognition_enabled, ACT_DEVICE_TOGGLE_RECOG, idx as isize);
+                draw_chip(c, &mut hits, &palette, s, rx + rw - 66.0 * s, ry + 4.0 * s, 60.0 * s, 26.0 * s, rec_lbl, dev.recognition_enabled, ACT_DEVICE_TOGGLE_RECOG, idx as isize);
             }
         }
 
-        // 底栏保存状态
+        // 底栏保存状态 + 快捷工具按钮（导出诊断 / 检查更新）
         let footer = if st.snap.save_status.is_empty() {
-            "关闭本设置窗口即释放全部窗口资源 · 任务栏支持滚轮缩放"
+            "关闭窗口即释放资源 · 任务栏支持滚轮缩放"
         } else {
             st.snap.save_status.as_str()
         };
         c.draw_text(
             footer,
             pad,
-            hf - 30.0 * s,
-            inner_w,
-            22.0 * s,
+            hf - 32.0 * s,
+            inner_w - 174.0 * s,
+            24.0 * s,
             11.0 * s,
             TextWeight::Normal,
             TextAlign::Left,
             Color::rgba(palette.text_secondary.r, palette.text_secondary.g, palette.text_secondary.b, 220),
         );
+        draw_chip(c, &mut hits, &palette, s, wf - pad - 166.0 * s, hf - 33.0 * s, 78.0 * s, 24.0 * s, "导出诊断", false, ACT_EXPORT_DIAG, 0);
+        draw_chip(c, &mut hits, &palette, s, wf - pad - 82.0 * s, hf - 33.0 * s, 82.0 * s, 24.0 * s, "检查更新", false, ACT_CHECK_UPDATE, 0);
     })?;
 
     st.hits = hits;
@@ -633,4 +644,217 @@ unsafe extern "system" fn settings_wnd_proc(
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+// ── 轻量纯 Win32 原生模态设备重命名输入框（关闭即销毁，零常驻内存）────────────
+
+const RENAME_CLASS: &str = "MouseDockRustRenameDlg";
+const ID_RENAME_EDIT: usize = 101;
+const ID_RENAME_OK: usize = 102;
+const ID_RENAME_CANCEL: usize = 103;
+
+struct RenameDlgState {
+    edit_hwnd: HWND,
+    result: Option<String>,
+    done: bool,
+}
+
+unsafe extern "system" fn rename_dlg_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut RenameDlgState;
+    if let Some(st) = ptr.as_mut() {
+        match msg {
+            WM_COMMAND => {
+                let id = wparam.0 & 0xFFFF;
+                if id == ID_RENAME_OK {
+                    let len = GetWindowTextLengthW(st.edit_hwnd);
+                    let mut buf = vec![0u16; (len.max(0) as usize) + 1];
+                    let got = GetWindowTextW(st.edit_hwnd, &mut buf) as usize;
+                    let text = String::from_utf16_lossy(&buf[..got]).trim().to_string();
+                    st.result = Some(text);
+                    st.done = true;
+                    let _ = DestroyWindow(hwnd);
+                    return LRESULT(0);
+                } else if id == ID_RENAME_CANCEL {
+                    st.result = None;
+                    st.done = true;
+                    let _ = DestroyWindow(hwnd);
+                    return LRESULT(0);
+                }
+            }
+            WM_CLOSE => {
+                st.result = None;
+                st.done = true;
+                let _ = DestroyWindow(hwnd);
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+pub fn prompt_rename_dialog(owner: HWND, original: &str, current_custom: &str) -> Option<String> {
+    unsafe {
+        let Ok(hinst) = GetModuleHandleW(None) else {
+            return None;
+        };
+        let cls = wide(RENAME_CLASS);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(rename_dlg_proc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: PCWSTR(cls.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+
+        let dpi = GetDpiForWindow(owner);
+        let s = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+        let w = (360.0 * s).round() as i32;
+        let h = (148.0 * s).round() as i32;
+        let mut orc = RECT::default();
+        let (x, y) = if GetWindowRect(owner, &mut orc).is_ok() {
+            (
+                orc.left + ((orc.right - orc.left - w) / 2).max(0),
+                orc.top + ((orc.bottom - orc.top - h) / 2).max(0),
+            )
+        } else {
+            (CW_USEDEFAULT, CW_USEDEFAULT)
+        };
+
+        let title = wide("自定义设备名称（留空恢复默认）");
+        let Ok(dlg) = CreateWindowExW(
+            WS_EX_DLGMODALFRAME,
+            PCWSTR(cls.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+            x,
+            y,
+            w,
+            h,
+            owner,
+            None,
+            hinst,
+            None,
+        ) else {
+            return None;
+        };
+
+        let font = GetStockObject(DEFAULT_GUI_FONT);
+        let label_cls = wide("STATIC");
+        let label_txt = wide(&format!("原名: {original}"));
+        if let Ok(lbl) = CreateWindowExW(
+            Default::default(),
+            PCWSTR(label_cls.as_ptr()),
+            PCWSTR(label_txt.as_ptr()),
+            WS_CHILD | WS_VISIBLE,
+            (16.0 * s) as i32,
+            (12.0 * s) as i32,
+            (316.0 * s) as i32,
+            (20.0 * s) as i32,
+            dlg,
+            None,
+            hinst,
+            None,
+        ) {
+            let _ = SendMessageW(lbl, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+        }
+
+        let edit_cls = wide("EDIT");
+        let init_txt = wide(if current_custom.is_empty() {
+            original
+        } else {
+            current_custom
+        });
+        let Ok(edit_hwnd) = CreateWindowExW(
+            Default::default(),
+            PCWSTR(edit_cls.as_ptr()),
+            PCWSTR(init_txt.as_ptr()),
+            WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP,
+            (16.0 * s) as i32,
+            (38.0 * s) as i32,
+            (316.0 * s) as i32,
+            (26.0 * s) as i32,
+            dlg,
+            HMENU(ID_RENAME_EDIT as *mut _),
+            hinst,
+            None,
+        ) else {
+            let _ = DestroyWindow(dlg);
+            return None;
+        };
+        let _ = SendMessageW(edit_hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+
+        let btn_cls = wide("BUTTON");
+        let ok_txt = wide("确定");
+        if let Ok(ok_btn) = CreateWindowExW(
+            Default::default(),
+            PCWSTR(btn_cls.as_ptr()),
+            PCWSTR(ok_txt.as_ptr()),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            (166.0 * s) as i32,
+            (76.0 * s) as i32,
+            (76.0 * s) as i32,
+            (28.0 * s) as i32,
+            dlg,
+            HMENU(ID_RENAME_OK as *mut _),
+            hinst,
+            None,
+        ) {
+            let _ = SendMessageW(ok_btn, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+        }
+        let cancel_txt = wide("取消");
+        if let Ok(cancel_btn) = CreateWindowExW(
+            Default::default(),
+            PCWSTR(btn_cls.as_ptr()),
+            PCWSTR(cancel_txt.as_ptr()),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            (254.0 * s) as i32,
+            (76.0 * s) as i32,
+            (76.0 * s) as i32,
+            (28.0 * s) as i32,
+            dlg,
+            HMENU(ID_RENAME_CANCEL as *mut _),
+            hinst,
+            None,
+        ) {
+            let _ = SendMessageW(cancel_btn, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+        }
+
+        let mut state = RenameDlgState {
+            edit_hwnd,
+            result: None,
+            done: false,
+        };
+        SetWindowLongPtrW(dlg, GWLP_USERDATA, (&mut state as *mut RenameDlgState) as isize);
+        let _ = EnableWindow(owner, false);
+        let _ = ShowWindow(dlg, SW_SHOW);
+        let _ = SetForegroundWindow(dlg);
+        let _ = SetFocus(edit_hwnd);
+
+        let mut msg = MSG::default();
+        while !state.done && GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.message == WM_KEYDOWN {
+                if msg.wParam.0 == 0x0D {
+                    let _ = SendMessageW(dlg, WM_COMMAND, WPARAM(ID_RENAME_OK), LPARAM(0));
+                    continue;
+                } else if msg.wParam.0 == 0x1B {
+                    let _ = SendMessageW(dlg, WM_COMMAND, WPARAM(ID_RENAME_CANCEL), LPARAM(0));
+                    continue;
+                }
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        let _ = EnableWindow(owner, true);
+        let _ = SetForegroundWindow(owner);
+        state.result
+    }
 }

@@ -33,27 +33,28 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO,
+    NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowRect,
-    IsWindow, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    IsWindow, KillTimer, LoadCursorW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterDeviceNotificationW, RegisterWindowMessageW, SendMessageW, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu,
     TranslateMessage, UnregisterDeviceNotification, CS_DBLCLKS, CW_USEDEFAULT, DBT_DEVICEARRIVAL,
     DBT_DEVICEREMOVECOMPLETE, DBT_DEVNODES_CHANGED, DBT_DEVTYP_DEVICEINTERFACE,
     DEVICE_NOTIFY_WINDOW_HANDLE, DEV_BROADCAST_DEVICEINTERFACE_W, EVENT_OBJECT_REORDER,
     EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, HDEVNOTIFY, HICON, HTCAPTION,
-    HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MF_CHECKED,
-    MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PBT_APMRESUMEAUTOMATIC,
-    PBT_APMRESUMESUSPEND, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
-    WM_CAPTURECHANGED, WM_COMMAND, WM_DESTROY, WM_DEVICECHANGE, WM_EXITSIZEMOVE, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN,
-    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDYES, MA_NOACTIVATE,
+    MB_ICONINFORMATION, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    MF_UNCHECKED, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CAPTURECHANGED, WM_COMMAND,
+    WM_DESTROY, WM_DEVICECHANGE, WM_EXITSIZEMOVE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_POWERBROADCAST,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::flyout_win::{self, FlyoutSnapshot, WM_FLYOUT_ACTION, WM_FLYOUT_CLOSED};
@@ -62,6 +63,7 @@ use crate::settings_win::{self, SettingsSnapshot, WM_SETTINGS_CLOSED, WM_SETTING
 const WM_TRAY_ICON: u32 = WM_APP + 1;
 const WM_SCAN_DONE: u32 = WM_APP + 2;
 const WM_TASKBAR_ZORDER: u32 = WM_APP + 3;
+const WM_BG_TOAST: u32 = WM_APP + 4;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_TASKBAR_ORDER: usize = 1001;
 const TIMER_CAPSULE_ANIM: usize = 1002;
@@ -101,7 +103,26 @@ const CMD_REFRESH_NOW: usize = 2201;
 const CMD_TOGGLE_MULTI_TRAY: usize = 2204;
 const CMD_TOGGLE_SAFE_MODE: usize = 2202;
 const CMD_TOGGLE_AUTOSTART: usize = 2203;
+const CMD_DPI_400: usize = 2210;
+const CMD_DPI_800: usize = 2211;
+const CMD_DPI_1200: usize = 2212;
+const CMD_DPI_1600: usize = 2213;
+const CMD_DPI_2400: usize = 2214;
+const CMD_DPI_3200: usize = 2215;
+const CMD_AUDIO_VOL_UP: usize = 2220;
+const CMD_AUDIO_VOL_DOWN: usize = 2221;
+const CMD_AUDIO_MUTE_OUT: usize = 2222;
+const CMD_AUDIO_MUTE_MIC: usize = 2223;
+const CMD_EXPORT_DIAG: usize = 2230;
+const CMD_CHECK_UPDATE: usize = 2231;
 const CMD_EXIT: usize = 2299;
+
+struct BgToastPayload {
+    title: String,
+    body: String,
+    warning: bool,
+    open_url: Option<String>,
+}
 
 const GUID_DEVINTERFACE_HID: GUID = GUID::from_u128(0x4D1E55B2_F16F_11CF_88CB_001111000030);
 const HOST_CLASS: &str = "MouseDockRustHostWnd";
@@ -1025,6 +1046,38 @@ impl AppState {
 
             add_item(CMD_OPEN_SETTINGS, "打开设置与设备管理…", false);
             add_item(CMD_REFRESH_NOW, "立即刷新外设电量", false);
+
+            // 鼠标 DPI 快捷切档子菜单
+            if let Ok(dpi_menu) = CreatePopupMenu() {
+                for (id, label) in [
+                    (CMD_DPI_400, "设为 400 DPI"),
+                    (CMD_DPI_800, "设为 800 DPI"),
+                    (CMD_DPI_1200, "设为 1200 DPI"),
+                    (CMD_DPI_1600, "设为 1600 DPI"),
+                    (CMD_DPI_2400, "设为 2400 DPI"),
+                    (CMD_DPI_3200, "设为 3200 DPI"),
+                ] {
+                    let w = wide(label);
+                    let _ = AppendMenuW(dpi_menu, MF_STRING, id, PCWSTR(w.as_ptr()));
+                }
+                let title = wide("鼠标 DPI 快捷切档");
+                let _ = AppendMenuW(menu, MF_POPUP, dpi_menu.0 as usize, PCWSTR(title.as_ptr()));
+            }
+
+            // 音频快捷控制子菜单（纯 Win32 WASAPI）
+            if let Ok(audio_menu) = CreatePopupMenu() {
+                for (id, label) in [
+                    (CMD_AUDIO_VOL_UP, "默认播放音量 +10%"),
+                    (CMD_AUDIO_VOL_DOWN, "默认播放音量 -10%"),
+                    (CMD_AUDIO_MUTE_OUT, "切换播放静音"),
+                    (CMD_AUDIO_MUTE_MIC, "切换麦克风静音"),
+                ] {
+                    let w = wide(label);
+                    let _ = AppendMenuW(audio_menu, MF_STRING, id, PCWSTR(w.as_ptr()));
+                }
+                let title = wide("耳机 / 音频快捷控制");
+                let _ = AppendMenuW(menu, MF_POPUP, audio_menu.0 as usize, PCWSTR(title.as_ptr()));
+            }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 
             add_item(CMD_MODE_TASKBAR, "显示：任务栏胶囊", mode == SurfaceMode::Taskbar);
@@ -1097,6 +1150,9 @@ impl AppState {
                 self.settings.safe_mode,
             );
             add_item(CMD_TOGGLE_AUTOSTART, "开机自启动", self.settings.auto_start);
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            add_item(CMD_EXPORT_DIAG, "导出设备诊断报告…", false);
+            add_item(CMD_CHECK_UPDATE, "检查更新（GitHub）…", false);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             add_item(CMD_EXIT, "退出 MouseDock", false);
 
@@ -1275,6 +1331,8 @@ impl AppState {
             ACT_TOGGLE_SAFE_MODE => self.handle_command(self_ptr, CMD_TOGGLE_SAFE_MODE),
             ACT_TOGGLE_AUTOSTART => self.handle_command(self_ptr, CMD_TOGGLE_AUTOSTART),
             ACT_REFRESH_DEVICES => self.request_scan(),
+            ACT_EXPORT_DIAG => self.handle_command(self_ptr, CMD_EXPORT_DIAG),
+            ACT_CHECK_UPDATE => self.handle_command(self_ptr, CMD_CHECK_UPDATE),
             ACT_RESET_DEVICE_FILTERS => {
                 self.settings.hidden_device_ids.clear();
                 self.settings.disabled_recognition_device_ids.clear();
@@ -1324,6 +1382,27 @@ impl AppState {
                     self.update_trays();
                     self.redraw_surface(self_ptr);
                     self.request_scan();
+                }
+            }
+            ACT_DEVICE_RENAME => {
+                let idx = param as usize;
+                if let Some(dev) = self.devices.get(idx).cloned() {
+                    let owner = self.settings_hwnd.unwrap_or(self.host_hwnd);
+                    if let Some(new_name) =
+                        settings_win::prompt_rename_dialog(owner, &dev.name, &dev.custom_name)
+                    {
+                        if new_name.is_empty() || new_name == dev.name {
+                            self.settings.device_names.remove(&dev.id);
+                        } else {
+                            self.settings.device_names.insert(dev.id.clone(), new_name);
+                        }
+                        self.apply_device_prefs_local();
+                        self.save_settings();
+                        self.update_trays();
+                        self.redraw_surface(self_ptr);
+                        self.sync_settings_window();
+                        self.sync_flyout_window();
+                    }
                 }
             }
             _ => {}
@@ -1459,6 +1538,146 @@ impl AppState {
                     self.store.is_test_profile(),
                 );
                 self.save_settings();
+            }
+            CMD_DPI_400 | CMD_DPI_800 | CMD_DPI_1200 | CMD_DPI_1600 | CMD_DPI_2400
+            | CMD_DPI_3200 => {
+                let target = match cmd {
+                    CMD_DPI_400 => 400u16,
+                    CMD_DPI_800 => 800,
+                    CMD_DPI_1200 => 1200,
+                    CMD_DPI_1600 => 1600,
+                    CMD_DPI_2400 => 2400,
+                    _ => 3200,
+                };
+                let host_raw = self.host_hwnd.0 as isize;
+                thread::spawn(move || {
+                    let payload = match mousedock_hal::dpi::set_mouse_dpi(None, None, target) {
+                        Ok((name, actual)) => BgToastPayload {
+                            title: "鼠标 DPI 已切换".into(),
+                            body: format!("{name} 已设为 {actual} DPI"),
+                            warning: false,
+                            open_url: None,
+                        },
+                        Err(err) => BgToastPayload {
+                            title: "DPI 切换未生效".into(),
+                            body: err,
+                            warning: true,
+                            open_url: None,
+                        },
+                    };
+                    let boxed = Box::into_raw(Box::new(payload));
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(host_raw as *mut _),
+                            WM_BG_TOAST,
+                            WPARAM(0),
+                            LPARAM(boxed as isize),
+                        );
+                    }
+                });
+            }
+            CMD_AUDIO_VOL_UP | CMD_AUDIO_VOL_DOWN => {
+                let delta: i16 = if cmd == CMD_AUDIO_VOL_UP { 10 } else { -10 };
+                let eps = mousedock_hal::audio::enumerate_audio_endpoints();
+                let cur = eps
+                    .iter()
+                    .find(|e| !e.is_capture && e.is_default)
+                    .and_then(|e| e.volume)
+                    .unwrap_or(50) as i16;
+                let next = (cur + delta).clamp(0, 100) as u8;
+                match mousedock_hal::audio::set_endpoint_volume(None, next) {
+                    Ok((name, actual)) => {
+                        self.send_balloon("音量已调节", &format!("{name}: {actual}%"), false);
+                    }
+                    Err(err) => self.send_balloon("音量调节失败", &err, true),
+                }
+            }
+            CMD_AUDIO_MUTE_OUT | CMD_AUDIO_MUTE_MIC => {
+                let capture = cmd == CMD_AUDIO_MUTE_MIC;
+                match mousedock_hal::audio::toggle_endpoint_mute(None, capture) {
+                    Ok((name, muted)) => {
+                        let kind = if capture { "麦克风" } else { "播放设备" };
+                        let st = if muted { "已静音" } else { "已取消静音" };
+                        self.send_balloon("音频状态已切换", &format!("{kind} ({name}) {st}"), false);
+                    }
+                    Err(err) => self.send_balloon("音频控制失败", &err, true),
+                }
+            }
+            CMD_EXPORT_DIAG => {
+                let settings = self.settings.clone();
+                let dir = self.store.dir().to_path_buf();
+                let host_raw = self.host_hwnd.0 as isize;
+                self.save_status = "正在导出设备诊断报告…".into();
+                self.sync_settings_window();
+                thread::spawn(move || {
+                    let report = mousedock_hal::probe::build_diagnostic_report_json(&settings);
+                    let path = dir.join("mousedock-diagnostics.json");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let payload = match std::fs::write(&path, report) {
+                        Ok(()) => BgToastPayload {
+                            title: "诊断报告已导出".into(),
+                            body: format!("已保存至 {}", path.display()),
+                            warning: false,
+                            open_url: None,
+                        },
+                        Err(e) => BgToastPayload {
+                            title: "导出诊断失败".into(),
+                            body: format!("写入失败: {e}"),
+                            warning: true,
+                            open_url: None,
+                        },
+                    };
+                    let boxed = Box::into_raw(Box::new(payload));
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(host_raw as *mut _),
+                            WM_BG_TOAST,
+                            WPARAM(0),
+                            LPARAM(boxed as isize),
+                        );
+                    }
+                });
+            }
+            CMD_CHECK_UPDATE => {
+                let host_raw = self.host_hwnd.0 as isize;
+                self.save_status = "正在检查 GitHub 最新版本…".into();
+                self.sync_settings_window();
+                thread::spawn(move || {
+                    let payload = match mousedock_hal::updater::check_latest_release(env!(
+                        "CARGO_PKG_VERSION"
+                    )) {
+                        Ok(res) if res.has_update => BgToastPayload {
+                            title: format!("发现新版本 {}", res.latest_tag),
+                            body: format!(
+                                "当前版本：v{}\n最新版本：{}\n\n是否立即打开 GitHub 发布页下载？",
+                                res.current_version, res.latest_tag
+                            ),
+                            warning: false,
+                            open_url: Some(res.release_url),
+                        },
+                        Ok(res) => BgToastPayload {
+                            title: "已是最新版本".into(),
+                            body: format!("当前 v{} 已与远端 {} 一致。", res.current_version, res.latest_tag),
+                            warning: false,
+                            open_url: None,
+                        },
+                        Err(err) => BgToastPayload {
+                            title: "检查更新失败".into(),
+                            body: err,
+                            warning: true,
+                            open_url: None,
+                        },
+                    };
+                    let boxed = Box::into_raw(Box::new(payload));
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(host_raw as *mut _),
+                            WM_BG_TOAST,
+                            WPARAM(0),
+                            LPARAM(boxed as isize),
+                        );
+                    }
+                });
             }
             CMD_EXIT => {
                 self.destroy_surface();
@@ -1792,6 +2011,39 @@ unsafe extern "system" fn host_wnd_proc(
             }
             WM_SETTINGS_CMD => {
                 state.handle_settings_action(ptr, wparam.0, lparam.0);
+                return LRESULT(0);
+            }
+            WM_BG_TOAST => {
+                let raw_ptr = lparam.0 as *mut BgToastPayload;
+                if !raw_ptr.is_null() {
+                    let payload = Box::from_raw(raw_ptr);
+                    state.save_status = format!("{}：{}", payload.title, payload.body.lines().next().unwrap_or(""));
+                    state.sync_settings_window();
+                    if let Some(url) = payload.open_url {
+                        let t = wide(&payload.title);
+                        let b = wide(&payload.body);
+                        let ans = MessageBoxW(
+                            state.settings_hwnd.unwrap_or(state.host_hwnd),
+                            PCWSTR(b.as_ptr()),
+                            PCWSTR(t.as_ptr()),
+                            MB_YESNO | MB_ICONINFORMATION,
+                        );
+                        if ans == IDYES {
+                            let op = wide("open");
+                            let u = wide(&url);
+                            let _ = ShellExecuteW(
+                                None,
+                                PCWSTR(op.as_ptr()),
+                                PCWSTR(u.as_ptr()),
+                                PCWSTR::null(),
+                                PCWSTR::null(),
+                                SW_SHOWNORMAL,
+                            );
+                        }
+                    } else {
+                        state.send_balloon(&payload.title, &payload.body, payload.warning);
+                    }
+                }
                 return LRESULT(0);
             }
             WM_TRAY_ICON => {

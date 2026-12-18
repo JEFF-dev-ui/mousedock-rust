@@ -1,10 +1,14 @@
+pub mod audio;
 pub mod autostart;
 pub mod ble;
 pub mod bt_system;
+pub mod dpi;
 pub mod hid_enum;
 pub mod hid_io;
+pub mod probe;
 pub mod readers;
 pub mod readers_expansion;
+pub mod updater;
 pub mod xinput;
 
 use mousedock_core::{AppSettings, BatteryCache, BatteryReading, DeviceInfo};

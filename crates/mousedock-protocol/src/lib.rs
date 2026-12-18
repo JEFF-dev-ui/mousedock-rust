@@ -1,5 +1,7 @@
+pub mod additional;
 pub mod compx;
 pub mod controllers;
+pub mod dpi;
 pub mod f75;
 pub mod finalmouse;
 pub mod gpw;

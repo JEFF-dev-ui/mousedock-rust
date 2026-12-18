@@ -12,6 +12,7 @@ pub enum ControllerFamily {
     FlydigiVader5,
     FlydigiApex5,
     Leadjoy,
+    BeitongKp70,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +39,7 @@ pub fn find_family(vid: u16, pid: u16) -> Option<(ControllerFamily, &'static str
         (0x37D7, 0x2401) => Some((ControllerFamily::FlydigiVader5, "Flydigi Vader 5")),
         (0x37D7, 0x2501) => Some((ControllerFamily::FlydigiApex5, "Flydigi Apex 5")),
         (0x4131, 0x3519) => Some((ControllerFamily::Leadjoy, "LeadJoy Controller")),
+        (0x20BC, 0x5130) => Some((ControllerFamily::BeitongKp70, "北通鲲鹏70")),
         _ => None,
     }
 }
@@ -341,6 +343,26 @@ pub fn decode_leadjoy(raw: &[u8], model_name: &'static str) -> Option<Controller
         reading: BatteryReading::verified(main as u8, charging),
         band_label: None,
         charging,
+        model_name,
+    })
+}
+
+/// 北通鲲鹏 70（`20BC:5130`）官方 Report 0x02 / 0x15 电量查询。
+pub fn build_beitong_kp70_request() -> [u8; 64] {
+    let mut b = [0u8; 64];
+    b[0] = 0x02;
+    b[1] = 0x15;
+    b
+}
+
+pub fn decode_beitong_kp70(raw: &[u8], model_name: &'static str) -> Option<ControllerBatteryOutput> {
+    if raw.len() != 64 || raw[0] != 0x02 || raw[1] != 0x15 || !(1..=100).contains(&raw[2]) {
+        return None;
+    }
+    Some(ControllerBatteryOutput {
+        reading: BatteryReading::verified(raw[2], false),
+        band_label: None,
+        charging: false,
         model_name,
     })
 }

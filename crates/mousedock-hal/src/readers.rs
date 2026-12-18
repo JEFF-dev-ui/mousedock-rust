@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use mousedock_core::{BatteryReading, DeviceKind};
+use mousedock_protocol::additional;
 use mousedock_protocol::compx;
 use mousedock_protocol::controllers::{self, ControllerFamily};
 use mousedock_protocol::f75;
@@ -207,6 +208,11 @@ pub fn query_vendor(
     }
     if inphic::is_device(vid, pid, product) {
         if let Some(out) = readers_expansion::query_inphic(vid, pid, collections) {
+            return Some(out);
+        }
+    }
+    if let Some(prof) = additional::find_profile(vid, pid, product) {
+        if let Some(out) = readers_expansion::query_additional(prof, collections) {
             return Some(out);
         }
     }
@@ -1322,6 +1328,14 @@ fn query_controller_hid(
                     && col.caps.input_len == 65
                     && col.caps.output_len == 65
             }
+            ControllerFamily::BeitongKp70 => {
+                readers_expansion::path_has_mi(&col.path, 1)
+                    && col.caps.usage_page == 0x00FF
+                    && col.caps.usage == 3
+                    && col.caps.input_len == 64
+                    && col.caps.output_len == 64
+                    && col.caps.feature_len == 0
+            }
         };
         if !ch_ok {
             continue;
@@ -1443,6 +1457,27 @@ fn query_controller_hid(
                 }
                 found
             }
+            ControllerFamily::BeitongKp70 => {
+                let req = controllers::build_beitong_kp70_request();
+                let mut found = None;
+                for _ in 0..2 {
+                    let mut got = None;
+                    if let Some(resp) = readers_expansion::output_exchange(
+                        &handle,
+                        &req,
+                        64,
+                        800,
+                        |b| controllers::decode_beitong_kp70(b, model).is_some(),
+                    ) {
+                        got = controllers::decode_beitong_kp70(&resp, model);
+                    }
+                    found = got;
+                    if found.is_none() {
+                        break;
+                    }
+                }
+                found
+            }
         };
 
         if let Some(ctrl) = decoded {
@@ -1453,6 +1488,7 @@ fn query_controller_hid(
                 ControllerFamily::FlydigiVader5
                     | ControllerFamily::FlydigiApex5
                     | ControllerFamily::Leadjoy
+                    | ControllerFamily::BeitongKp70
             ) {
                 "2.4G"
             } else {

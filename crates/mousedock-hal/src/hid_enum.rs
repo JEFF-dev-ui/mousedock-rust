@@ -442,3 +442,105 @@ unsafe fn resolve_physical_scope(dev_inst: u32, instance_id: &str, path: &str) -
         best.to_ascii_uppercase()
     }
 }
+
+/// 枚举当前所有正在运行的非内部 HID 顶层集合（供 DPI 读写与 `--probe` 诊断复用）。
+pub fn enumerate_hid_collections() -> Vec<HidCollection> {
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(dev_info) = SetupDiGetClassDevsW(
+            Some(&GUID_DEVINTERFACE_HID),
+            None,
+            None,
+            DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+        ) else {
+            return out;
+        };
+        let mut index = 0u32;
+        loop {
+            let mut iface_data = SP_DEVICE_INTERFACE_DATA {
+                cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
+                ..Default::default()
+            };
+            if SetupDiEnumDeviceInterfaces(
+                dev_info,
+                None,
+                &GUID_DEVINTERFACE_HID,
+                index,
+                &mut iface_data,
+            )
+            .is_err()
+            {
+                break;
+            }
+            index += 1;
+
+            let mut required = 0u32;
+            let _ = SetupDiGetDeviceInterfaceDetailW(
+                dev_info,
+                &iface_data,
+                None,
+                0,
+                Some(&mut required),
+                None,
+            );
+            if required == 0 || required > 4096 {
+                continue;
+            }
+            let words = (required as usize + 7) / 8;
+            let mut detail_buf = vec![0u64; words];
+            let detail_ptr = detail_buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
+            (*detail_ptr).cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+            let mut dev_data = SP_DEVINFO_DATA {
+                cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+                ..Default::default()
+            };
+            if SetupDiGetDeviceInterfaceDetailW(
+                dev_info,
+                &iface_data,
+                Some(detail_ptr),
+                required,
+                None,
+                Some(&mut dev_data),
+            )
+            .is_err()
+            {
+                continue;
+            }
+            let mut status = CM_DEVNODE_STATUS_FLAGS(0);
+            let mut problem = CM_PROB(0);
+            if CM_Get_DevNode_Status(&mut status, &mut problem, dev_data.DevInst, 0) != CR_SUCCESS
+                || (status.0 & DN_STARTED.0) == 0
+            {
+                continue;
+            }
+            let path = read_interface_path(detail_ptr, required as usize);
+            if path.is_empty() {
+                continue;
+            }
+            let instance_id = read_instance_id(dev_info, &dev_data);
+            if is_internal_bus_device(&path, &instance_id) {
+                continue;
+            }
+            let Some(handle) = HidHandle::open_metadata(&path) else {
+                continue;
+            };
+            let Some(attrs) = handle.attributes() else {
+                continue;
+            };
+            let Some(caps) = handle.caps() else {
+                continue;
+            };
+            let product = handle.product_string().unwrap_or_default();
+            out.push(HidCollection {
+                path,
+                instance_id,
+                vid: attrs.vid,
+                pid: attrs.pid,
+                product,
+                caps,
+            });
+        }
+        let _ = SetupDiDestroyDeviceInfoList(dev_info);
+    }
+    out
+}
