@@ -71,6 +71,35 @@ impl HandledBy {
             Self::Receiver33 => "Receiver33",
         }
     }
+
+    pub fn from_hint(name: &str) -> Option<Self> {
+        match name {
+            "LogitechHidpp" => Some(Self::LogitechHidpp),
+            "Razer" => Some(Self::Razer),
+            "ROG" => Some(Self::Rog),
+            "SteelSeries" => Some(Self::SteelSeries),
+            "Finalmouse" => Some(Self::Finalmouse),
+            "VgnF1" => Some(Self::VgnF1),
+            "AulaF75" => Some(Self::AulaF75),
+            "RkKeyboard" => Some(Self::RkKeyboard),
+            "MchoseK87" => Some(Self::MchoseK87),
+            "RapooStatus" => Some(Self::RapooStatus),
+            "HyperXHeadset" => Some(Self::HyperXHeadset),
+            "CorsairHeadset" => Some(Self::CorsairHeadset),
+            "SteelSeriesHeadset" => Some(Self::SteelSeriesHeadset),
+            "HeadsetExpansion" => Some(Self::HeadsetExpansion),
+            "KeyboardExpansion" => Some(Self::KeyboardExpansion),
+            "ControllerHid" => Some(Self::ControllerHid),
+            "Inphic" => Some(Self::Inphic),
+            "MouseExpansion" => Some(Self::MouseExpansion),
+            "AdditionalPeripheral" => Some(Self::AdditionalPeripheral),
+            "Compx" => Some(Self::Compx),
+            "RealTek" => Some(Self::RealTek),
+            "StatusFfff" => Some(Self::StatusFfff),
+            "Receiver33" => Some(Self::Receiver33),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,7 +319,19 @@ pub fn find(vid: u16, pid: u16, product: &str) -> Option<DeviceRoute> {
     }
 }
 
+/// 过滤纯磁吸充电底座等不提供电池读数的非外设节点（如 MCHOSE MagDock 3837:1012），
+/// 避免浪费轮询周期并在设备列表中生成无效 `—` 占位卡片。
+pub fn is_non_battery_dock(vid: u16, pid: u16, product: &str) -> bool {
+    if vid == 0x3837 && pid == 0x1012 {
+        return true;
+    }
+    product.to_ascii_uppercase().contains("MAGDOCK")
+}
+
 fn is_internal_non_peripheral(vid: u16, pid: u16, product: &str) -> bool {
+    if is_non_battery_dock(vid, pid, product) {
+        return true;
+    }
     let up = product.to_ascii_uppercase();
     if up.contains("HIDI2C") || up.contains("TOUCHPAD") {
         return true;
@@ -480,5 +521,17 @@ mod tests {
             assert_eq!(route.reader, HandledBy::ControllerHid);
             assert_eq!(route.kind, DeviceKind::Controller);
         }
+
+        // 过滤纯磁吸充电底座与协议提示解析
+        assert!(is_non_battery_dock(0x3837, 0x1012, "MCHOSE MagDock"));
+        assert!(is_non_battery_dock(0x1234, 0x5678, "Custom MagDock Base"));
+        assert!(!is_non_battery_dock(0x3837, 0x1015, "MCHOSE K87 V3"));
+        assert!(is_internal_non_peripheral(0x3837, 0x1012, "MCHOSE MagDock"));
+        assert_eq!(HandledBy::from_hint("MchoseK87"), Some(HandledBy::MchoseK87));
+        assert_eq!(
+            HandledBy::from_hint("MouseExpansion"),
+            Some(HandledBy::MouseExpansion)
+        );
+        assert_eq!(HandledBy::from_hint("UnknownReader"), None);
     }
 }

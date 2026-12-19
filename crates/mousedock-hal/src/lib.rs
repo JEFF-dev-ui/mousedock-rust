@@ -26,8 +26,11 @@ pub fn scan_all_devices_with_cache(
     settings: &AppSettings,
     mut cache: Option<&mut BatteryCache>,
 ) -> Vec<DeviceInfo> {
-    let mut devices =
-        hid_enum::enumerate_and_query(settings.safe_mode, &settings.disabled_recognition_device_ids);
+    let mut devices = hid_enum::enumerate_and_query_with_cache(
+        settings.safe_mode,
+        &settings.disabled_recognition_device_ids,
+        cache.as_deref(),
+    );
 
     // 1) 经典蓝牙 & 系统蓝牙 PnP 电池属性（覆盖 AirPods / Sony / Bose 等 BR/EDR 耳机与系统蓝牙外设）
     for bt_dev in bt_system::scan_system_bluetooth_batteries() {
@@ -70,7 +73,7 @@ pub fn scan_all_devices_with_cache(
             }
             if let Some(level) = dev.level {
                 if !dev.stale {
-                    cache_ref.record(
+                    cache_ref.record_with_reader(
                         &dev.id,
                         BatteryReading {
                             level,
@@ -78,6 +81,7 @@ pub fn scan_all_devices_with_cache(
                             stale: false,
                             estimated: dev.estimated,
                         },
+                        Some(&dev.handled_by),
                     );
                 }
             } else if dev.battery_band.is_empty() {

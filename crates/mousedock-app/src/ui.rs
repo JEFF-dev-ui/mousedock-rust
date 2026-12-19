@@ -65,8 +65,23 @@ const WM_SCAN_DONE: u32 = WM_APP + 2;
 const WM_TASKBAR_ZORDER: u32 = WM_APP + 3;
 const WM_BG_TOAST: u32 = WM_APP + 4;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_SETTINGCHANGE: u32 = 0x001A;
 const TIMER_TASKBAR_ORDER: usize = 1001;
 const TIMER_CAPSULE_ANIM: usize = 1002;
+const TIMER_IDLE_TRIM: usize = 1003;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentProcess() -> isize;
+    fn SetProcessWorkingSetSize(hprocess: isize, min: usize, max: usize) -> i32;
+}
+
+/// 静置时温和请求系统回收未活跃的物理内存页，降低常驻 WorkingSet，不触发周期性 CPU 唤醒。
+fn trim_working_set_now() {
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
 
 /// 全局记录隐藏控制窗句柄，供 WinEventHook 实时把任务栏点击/前台切换事件投递给 UI 线程。
 static GLOBAL_HOST_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -93,6 +108,12 @@ const CMD_BG_OPACITY_25: usize = 2071;
 const CMD_BG_OPACITY_50: usize = 2072;
 const CMD_BG_OPACITY_75: usize = 2073;
 const CMD_BG_OPACITY_100: usize = 2074;
+
+const CMD_GAP_M6: usize = 2080;
+const CMD_GAP_M4: usize = 2081;
+const CMD_GAP_M2: usize = 2082;
+const CMD_GAP_0: usize = 2083;
+const CMD_GAP_P2: usize = 2084;
 
 const CMD_THEME_DUSK: usize = 2101;
 const CMD_THEME_MINT: usize = 2102;
@@ -599,8 +620,15 @@ impl AppState {
         }
     }
 
+    fn schedule_idle_trim(&self) {
+        unsafe {
+            SetTimer(self.host_hwnd, TIMER_IDLE_TRIM, 12_000, None);
+        }
+    }
+
     fn update_trays(&mut self) {
         let palette = self.palette();
+        let light_taskbar = is_system_light_taskbar();
         let visible = self.visible_devices();
         let ref_hwnd = taskbar::query_taskbar()
             .map(|g| g.hwnd)
@@ -665,6 +693,7 @@ impl AppState {
                 &palette,
                 self.settings.low_battery_warn,
                 icon_size,
+                light_taskbar,
             ) else {
                 continue;
             };
@@ -792,6 +821,7 @@ impl AppState {
             scale,
             taskbar_style: self.settings.resolved_taskbar_style(),
             taskbar_bg_opacity: self.settings.taskbar_bg_opacity,
+            taskbar_item_gap: self.settings.taskbar_item_gap,
             taskbar_anim: TaskbarAnimState {
                 hover_t: self.anim_hover_t,
                 press_t: self.anim_press_t,
@@ -1134,6 +1164,24 @@ impl AppState {
             add_item(CMD_BG_OPACITY_50, "底板透明度：50%", (op as i32 - 50).abs() <= 12);
             add_item(CMD_BG_OPACITY_75, "底板透明度：75%（默认）", (op as i32 - 75).abs() <= 12);
             add_item(CMD_BG_OPACITY_100, "底板透明度：100%（实心）", op >= 88);
+
+            // 任务栏胶囊图文紧凑间距子菜单
+            if let Ok(gap_menu) = CreatePopupMenu() {
+                let cur_gap = self.settings.taskbar_item_gap;
+                for (id, val, label) in [
+                    (CMD_GAP_M6, -6i8, "-6（极紧凑）"),
+                    (CMD_GAP_M4, -4, "-4（紧凑）"),
+                    (CMD_GAP_M2, -2, "-2（微紧）"),
+                    (CMD_GAP_0, 0, "0（默认）"),
+                    (CMD_GAP_P2, 2, "+2（宽松）"),
+                ] {
+                    let w = wide(label);
+                    let flags = MF_STRING | if cur_gap == val { MF_CHECKED } else { MF_UNCHECKED };
+                    let _ = AppendMenuW(gap_menu, flags, id, PCWSTR(w.as_ptr()));
+                }
+                let title = wide("任务栏图文间距");
+                let _ = AppendMenuW(menu, MF_POPUP, gap_menu.0 as usize, PCWSTR(title.as_ptr()));
+            }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 
             let pal = self.palette();
@@ -1496,6 +1544,17 @@ impl AppState {
                 self.save_settings();
                 self.redraw_surface(self_ptr);
             }
+            CMD_GAP_M6 | CMD_GAP_M4 | CMD_GAP_M2 | CMD_GAP_0 | CMD_GAP_P2 => {
+                self.settings.taskbar_item_gap = match cmd {
+                    CMD_GAP_M6 => -6,
+                    CMD_GAP_M4 => -4,
+                    CMD_GAP_M2 => -2,
+                    CMD_GAP_P2 => 2,
+                    _ => 0,
+                };
+                self.save_settings();
+                self.redraw_surface(self_ptr);
+            }
             CMD_THEME_DUSK => {
                 self.settings.theme_id = "dusk".into();
                 self.save_settings();
@@ -1533,10 +1592,11 @@ impl AppState {
             }
             CMD_TOGGLE_AUTOSTART => {
                 self.settings.auto_start = !self.settings.auto_start;
-                mousedock_hal::autostart::sync(
-                    self.settings.auto_start,
-                    self.store.is_test_profile(),
-                );
+                let enabled = self.settings.auto_start;
+                let test_profile = self.store.is_test_profile();
+                thread::spawn(move || {
+                    mousedock_hal::autostart::sync(enabled, test_profile);
+                });
                 self.save_settings();
             }
             CMD_DPI_400 | CMD_DPI_800 | CMD_DPI_1200 | CMD_DPI_1600 | CMD_DPI_2400
@@ -1752,7 +1812,11 @@ pub fn run(store: SettingsStore) -> Result<(), String> {
     }
 
     let (settings, _) = store.load();
-    mousedock_hal::autostart::sync(settings.auto_start, store.is_test_profile());
+    if settings.auto_start && !store.is_test_profile() {
+        thread::spawn(|| {
+            mousedock_hal::autostart::sync(true, false);
+        });
+    }
 
     let renderer = SoftwareRenderer::new().map_err(|e| format!("初始化 Direct2D 失败: {e}"))?;
     let hinstance = unsafe { GetModuleHandleW(None).map_err(|e| e.to_string())? };
@@ -1992,6 +2056,7 @@ unsafe extern "system" fn host_wnd_proc(
                 if state.has_charging_visible_device() {
                     state.ensure_anim_timer();
                 }
+                state.schedule_idle_trim();
                 return LRESULT(0);
             }
             WM_FLYOUT_CLOSED => {
@@ -1999,6 +2064,7 @@ unsafe extern "system" fn host_wnd_proc(
                 state.last_flyout_closed = Some(Instant::now());
                 state.ensure_anim_timer();
                 state.enforce_taskbar_zorder_now();
+                state.schedule_idle_trim();
                 return LRESULT(0);
             }
             WM_FLYOUT_ACTION => {
@@ -2007,6 +2073,7 @@ unsafe extern "system" fn host_wnd_proc(
             }
             WM_SETTINGS_CLOSED => {
                 state.settings_hwnd = None;
+                state.schedule_idle_trim();
                 return LRESULT(0);
             }
             WM_SETTINGS_CMD => {
@@ -2092,6 +2159,22 @@ unsafe extern "system" fn host_wnd_proc(
             }
             WM_TIMER if wparam.0 == TIMER_CAPSULE_ANIM => {
                 state.step_capsule_animation(ptr);
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == TIMER_IDLE_TRIM => {
+                let _ = KillTimer(hwnd, TIMER_IDLE_TRIM);
+                if state.settings_hwnd.is_none()
+                    && state.flyout_hwnd.is_none()
+                    && !state.menu_open
+                    && !state.anim_timer_running
+                {
+                    trim_working_set_now();
+                }
+                return LRESULT(0);
+            }
+            WM_SETTINGCHANGE => {
+                state.update_trays();
+                state.redraw_surface(ptr);
                 return LRESULT(0);
             }
             WM_DESTROY => {
@@ -2193,6 +2276,7 @@ unsafe extern "system" fn surface_wnd_proc(
                         state.settings.resolved_taskbar_style(),
                         state.dpi_scale(hwnd),
                         state.settings.taskbar_size_percent as f32,
+                        state.settings.taskbar_item_gap,
                     );
                     let first_hover = !state.taskbar_hovered;
                     if first_hover {

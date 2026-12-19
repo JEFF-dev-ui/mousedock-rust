@@ -24,11 +24,23 @@ pub struct SurfaceRenderOptions {
     pub scale: f32,
     pub taskbar_style: TaskbarStyle,
     pub taskbar_bg_opacity: u8,
+    pub taskbar_item_gap: i8,
     pub taskbar_anim: TaskbarAnimState,
     pub continuous_ring: bool,
     pub taskbar_light_theme: bool,
     pub taskbar_size_percent: f32,
     pub always_on_top: bool,
+}
+
+/// 计算任务栏现代胶囊在给定图文间距（`-6..=4`）下的逻辑尺寸：
+/// 返回 `(item_w, sep_w, text_offset_x, text_w)`，供窗口尺寸、点击槽位与渲染三处共享对齐。
+fn capsule_item_metrics(item_gap: i8) -> (f32, f32, f32, f32) {
+    let g = item_gap.clamp(-6, 4) as f32;
+    let item_w = (59.0 + g).clamp(51.0, 65.0);
+    let sep_w = (6.0 + g * 0.35).clamp(3.5, 8.0);
+    let text_x = (20.0 + g).clamp(14.0, 24.0);
+    let text_w = (item_w - text_x - 0.5).max(34.0);
+    (item_w, sep_w, text_x, text_w)
 }
 
 fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
@@ -52,14 +64,16 @@ pub fn taskbar_slot_from_x(
     style: TaskbarStyle,
     scale: f32,
     size_percent: f32,
+    item_gap: i8,
 ) -> Option<usize> {
     let shown = device_count.clamp(1, 4);
     let s = scale * (size_percent.clamp(50.0, 150.0) / 100.0);
     let xf = x as f32;
     let idx = match style {
         TaskbarStyle::Capsule => {
+            let (item_w, sep_w, _, _) = capsule_item_metrics(item_gap);
             let start = 8.0 * s;
-            let stride = 65.0 * s;
+            let stride = (item_w + sep_w) * s;
             ((xf - start) / stride).floor() as isize
         }
         TaskbarStyle::Card => {
@@ -133,8 +147,9 @@ pub fn compute_surface_size(
             let shown = devices.len().clamp(1, 4) as f32;
             let (bw, bh) = match opts.taskbar_style {
                 TaskbarStyle::Capsule => {
-                    let sep = (shown - 1.0).max(0.0) * 6.0;
-                    (14.0 + shown * 59.0 + sep + 4.0, 36.0)
+                    let (item_w, sep_w, _, _) = capsule_item_metrics(opts.taskbar_item_gap);
+                    let sep = (shown - 1.0).max(0.0) * sep_w;
+                    (14.0 + shown * item_w + sep + 4.0, 36.0)
                 }
                 TaskbarStyle::Card => (shown * 72.0 + 10.0, 38.0),
                 TaskbarStyle::Ring => (shown * 74.0 + 12.0, 38.0),
@@ -280,9 +295,11 @@ fn render_taskbar(
                     );
                 }
 
+                let (item_w_base, sep_w_base, text_x_base, text_w_base) =
+                    capsule_item_metrics(opts.taskbar_item_gap);
                 let inner_left = cx0 + 7.0 * s;
-                let item_w = 59.0 * s;
-                let sep_w = 6.0 * s;
+                let item_w = item_w_base * s;
+                let sep_w = sep_w_base * s;
 
                 // 滑动槽位高光块（鼠标在不同设备格之间移动时丝滑跟随）
                 if anim.slot_alpha > 0.01 {
@@ -324,9 +341,9 @@ fn render_taskbar(
                     );
                     c.draw_text(
                         "—",
-                        inner_left + 21.0 * s,
+                        inner_left + text_x_base * s,
                         cy0,
-                        37.0 * s,
+                        text_w_base * s,
                         ch,
                         12.5 * s,
                         TextWeight::SemiBold,
@@ -389,9 +406,9 @@ fn render_taskbar(
                     };
                     c.draw_text(
                         &txt,
-                        ix + 20.0 * s,
+                        ix + text_x_base * s,
                         cy0,
-                        38.5 * s,
+                        text_w_base * s,
                         ch,
                         12.5 * s,
                         TextWeight::SemiBold,

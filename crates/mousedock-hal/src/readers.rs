@@ -132,6 +132,62 @@ pub fn try_read_standard_hid(collections: &[HidCollection]) -> Option<BatteryRea
     None
 }
 
+/// 带协议命中提示的快速查询入口：
+/// 若上次已记录该物理实例的成功读取器，先直达对应读取器加速启动与重连；
+/// 若未命中（例如固件变更或换配对）再无缝回退完整路由链。
+pub fn query_vendor_with_hint(
+    vid: u16,
+    pid: u16,
+    product: &str,
+    collections: &[HidCollection],
+    hint_reader: Option<&str>,
+) -> Option<VendorQueryOutput> {
+    if let Some(hint) = hint_reader.and_then(HandledBy::from_hint) {
+        let fast = match hint {
+            HandledBy::LogitechHidpp => query_logitech_hidpp(collections),
+            HandledBy::Razer => query_razer(collections),
+            HandledBy::Rog => query_rog(collections),
+            HandledBy::SteelSeries => query_steelseries(collections),
+            HandledBy::Finalmouse => query_finalmouse(collections),
+            HandledBy::VgnF1 => query_vgn_f1(collections),
+            HandledBy::AulaF75 => query_f75(collections),
+            HandledBy::RkKeyboard => query_rk_r98(pid, collections),
+            HandledBy::MchoseK87 => query_mchose_k87(collections),
+            HandledBy::RapooStatus => rapoo::find_profile(vid, pid)
+                .and_then(|p| query_rapoo_status(p, product, collections)),
+            HandledBy::HyperXHeadset => headsets::find_hyperx(vid, pid)
+                .and_then(|(f, m)| query_hyperx_headset(f, m, collections)),
+            HandledBy::CorsairHeadset => headsets::find_corsair(vid, pid)
+                .and_then(|p| query_corsair_headset(p, collections)),
+            HandledBy::SteelSeriesHeadset => headset_expansion::find_arctis(vid, pid)
+                .and_then(|p| readers_expansion::query_arctis_headset(p, collections)),
+            HandledBy::HeadsetExpansion => {
+                headset_expansion::find_extra_headset(vid, pid, product)
+                    .and_then(|(f, m)| readers_expansion::query_extra_headset(f, m, pid, collections))
+            }
+            HandledBy::KeyboardExpansion => keyboard_expansion::find_family(vid, pid, product)
+                .and_then(|f| readers_expansion::query_keyboard_expansion(f, vid, pid, collections)),
+            HandledBy::ControllerHid => controllers::find_family(vid, pid)
+                .and_then(|(f, m)| query_controller_hid(f, m, pid, collections)),
+            HandledBy::Inphic => readers_expansion::query_inphic(vid, pid, collections),
+            HandledBy::MouseExpansion => mouse_expansion::find_family(vid, pid, product).and_then(
+                |f| readers_expansion::query_mouse_expansion(f, vid, pid, product, collections),
+            ),
+            HandledBy::AdditionalPeripheral => additional::find_profile(vid, pid, product)
+                .and_then(|p| readers_expansion::query_additional(p, collections)),
+            HandledBy::Compx => query_compx(collections),
+            HandledBy::RealTek => query_realtek(vid, collections),
+            HandledBy::StatusFfff => query_status_ffff(collections),
+            HandledBy::Receiver33 => query_receiver33(collections),
+            _ => None,
+        };
+        if fast.is_some() {
+            return fast;
+        }
+    }
+    query_vendor(vid, pid, product, collections)
+}
+
 /// 按 VID/PID 分发主流厂商只读电量查询器（优先精确路由再走通用协议）。
 pub fn query_vendor(
     vid: u16,

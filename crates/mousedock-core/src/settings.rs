@@ -35,6 +35,8 @@ pub struct AppSettings {
     pub taskbar_custom_x: Option<f64>,
     /// 任务栏胶囊底板透明度（0 = 纯透明融入，100 = 实心不透明；无论多少均保留隐形点击范围防穿透）。
     pub taskbar_bg_opacity: u8,
+    /// 任务栏胶囊图标与电量文字的紧凑间距微调（逻辑像素 `-6..=4`，负值更紧凑，默认 `0`）。
+    pub taskbar_item_gap: i8,
     pub continuous_battery_ring: bool,
     pub edge_vertical_position: f64,
     pub edge_inset: f64,
@@ -74,6 +76,7 @@ impl Default for AppSettings {
             taskbar_anchor: "left".to_string(),
             taskbar_custom_x: None,
             taskbar_bg_opacity: 75,
+            taskbar_item_gap: 0,
             continuous_battery_ring: false,
             edge_vertical_position: 0.5,
             edge_inset: 10.0,

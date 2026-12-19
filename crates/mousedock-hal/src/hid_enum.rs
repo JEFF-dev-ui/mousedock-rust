@@ -78,6 +78,15 @@ impl DeviceBucket {
 
 /// 枚举当前正在运行的 HID 顶层集合，按物理父节点归并成设备并执行电量读取。
 pub fn enumerate_and_query(safe_mode: bool, disabled_ids: &[String]) -> Vec<DeviceInfo> {
+    enumerate_and_query_with_cache(safe_mode, disabled_ids, None)
+}
+
+/// 带协议命中提示缓存的 HID 枚举与电量读取（加速冷启动与休眠唤醒首显）。
+pub fn enumerate_and_query_with_cache(
+    safe_mode: bool,
+    disabled_ids: &[String],
+    cache: Option<&mousedock_core::BatteryCache>,
+) -> Vec<DeviceInfo> {
     let mut buckets: BTreeMap<String, DeviceBucket> = BTreeMap::new();
 
     unsafe {
@@ -217,6 +226,9 @@ pub fn enumerate_and_query(safe_mode: bool, disabled_ids: &[String]) -> Vec<Devi
 
     let mut result = Vec::new();
     for bucket in buckets.into_values() {
+        if routes::is_non_battery_dock(bucket.vid, bucket.pid, &bucket.product) {
+            continue;
+        }
         if !bucket.is_interesting() {
             continue;
         }
@@ -275,7 +287,14 @@ pub fn enumerate_and_query(safe_mode: bool, disabled_ids: &[String]) -> Vec<Devi
             && !recognition_disabled
             && routes::is_known(bucket.vid, bucket.pid, &bucket.product)
         {
-            if let Some(q) = readers::query_vendor(bucket.vid, bucket.pid, &bucket.product, &bucket.collections) {
+            let hint = cache.and_then(|c| c.hint_reader(&bucket.scope_key));
+            if let Some(q) = readers::query_vendor_with_hint(
+                bucket.vid,
+                bucket.pid,
+                &bucket.product,
+                &bucket.collections,
+                hint,
+            ) {
                 if let Some(r) = q.reading {
                     level = Some(r.level);
                     charging = r.charging;

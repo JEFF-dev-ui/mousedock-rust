@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (post v2.0.0-alpha.3, 2026-12-19)
+
+### Improvements
+
+- **Filter Non-Battery Magnetic Charging Docks** (`routes.rs`, `hid_enum.rs`): Added `is_non_battery_dock` to skip non-battery power docks such as `MCHOSE MagDock` (`3837:1012`) before HID querying. Live `--detect` verified MagDock is gone while `MCHOSE A7 V2 Ultra+` (`85%`) and `MCHOSE K87 V3` (`94%`) continue reading cleanly.
+- **Protocol Reader Hit Cache** (`cache.rs`, `readers.rs`, `hid_enum.rs`, `lib.rs`): Persists the last successful protocol reader per physical device instance in `BatteryCache` (backward-compatible with existing cache JSON) to fast-path startup and resume polling, with automatic fallback to full vendor dispatch on failure.
+- **System-Adaptive Tray Icon Contrast** (`tray_icon.rs`, `ui.rs`): Tray battery icons now adapt automatically to Windows light/dark taskbar themes (`SystemUsesLightTheme`) with high-contrast text, border, and state colors, and refresh live on `WM_SETTINGCHANGE`.
+- **Compact Taskbar Icon-Text Spacing** (`settings.rs`, `surfaces.rs`, `ui.rs`): Added `TaskbarItemGap` (`-6` / `-4` / `-2` / `0` / `+2`) under the context menu to tighten or relax icon-to-text spacing in the taskbar capsule while keeping hit-testing and sliding hover highlights aligned.
+- **Admin-Free Scheduled Task Autostart & Idle Working-Set Trimming** (`autostart.rs`, `ui.rs`): Autostart now prefers a current-user `LogonTrigger` scheduled task (`schtasks /SC ONLOGON /RL LIMITED`, windowless, cleans up legacy `HKCU\Run` to avoid duplicates, falls back to `HKCU\Run` if restricted). Added one-shot idle `SetProcessWorkingSetSize` trimming 12s after scans/window close, reducing live `WorkingSet` from **30.48 MB down to 6.06 MB** (~80% drop) at ~0% idle CPU.
+- Verified **44/44** unit tests passing (`cargo test --offline`, 0 warnings), **948.5 KB (0.93 MB)** locked release executable.
+
 ## v2.0.0-alpha.3 (2026-12-19)
 
 ### Highlights

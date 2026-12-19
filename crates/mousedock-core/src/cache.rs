@@ -6,10 +6,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::BatteryReading;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedEntry {
     level: u8,
     estimated: bool,
+    #[serde(default)]
+    reader: String,
 }
 
 /// 跨轮次/跨进程物理实例电量缓存（兼容设备休眠时顶上上次有效值并显式标 `stale = true`）。
@@ -33,22 +35,53 @@ impl BatteryCache {
     }
 
     pub fn record(&mut self, device_id: &str, reading: BatteryReading) {
+        self.record_with_reader(device_id, reading, None);
+    }
+
+    pub fn record_with_reader(
+        &mut self,
+        device_id: &str,
+        reading: BatteryReading,
+        reader: Option<&str>,
+    ) {
         if reading.stale || reading.level > 100 {
             return;
         }
+        let prev_reader = self
+            .entries
+            .get(device_id)
+            .map(|e| e.reader.clone())
+            .unwrap_or_default();
+        let next_reader = reader
+            .filter(|r| !r.is_empty() && *r != "None")
+            .map(String::from)
+            .unwrap_or(prev_reader);
         let next = CachedEntry {
             level: reading.level,
             estimated: reading.estimated,
+            reader: next_reader,
         };
         let changed = self
             .entries
             .get(device_id)
-            .map(|old| old.level != next.level || old.estimated != next.estimated)
+            .map(|old| {
+                old.level != next.level
+                    || old.estimated != next.estimated
+                    || old.reader != next.reader
+            })
             .unwrap_or(true);
         if changed {
             self.entries.insert(device_id.to_string(), next);
             self.save();
         }
+    }
+
+    /// 返回该物理实例上次成功读到电量所用的读取器名称（用于下次启动/重连优先直达）。
+    pub fn hint_reader(&self, device_id: &str) -> Option<&str> {
+        self.entries
+            .get(device_id)
+            .map(|e| e.reader.as_str())
+            .filter(|r| !r.is_empty() && *r != "None")
     }
 
     /// 休眠兜底读数：强制标记 `stale = true` 且 `charging = false`，绝不冒充新鲜实时值。
@@ -96,5 +129,24 @@ mod tests {
         assert_eq!(stale.level, 77);
         assert!(stale.stale);
         assert!(!stale.charging);
+    }
+
+    #[test]
+    fn records_and_returns_reader_hint_while_ignoring_none() {
+        let mut cache = BatteryCache::default();
+        cache.record_with_reader(
+            "dev-b",
+            BatteryReading::verified(92, false).unwrap(),
+            Some("MchoseK87"),
+        );
+        assert_eq!(cache.hint_reader("dev-b"), Some("MchoseK87"));
+
+        // 再次写入 None 或 "None" 不会覆盖掉已记住的有效读取器
+        cache.record_with_reader(
+            "dev-b",
+            BatteryReading::verified(90, false).unwrap(),
+            Some("None"),
+        );
+        assert_eq!(cache.hint_reader("dev-b"), Some("MchoseK87"));
     }
 }
