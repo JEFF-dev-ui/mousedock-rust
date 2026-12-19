@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased (post v2.0.0-alpha.3, 2026-12-19)
+## v2.0.0-alpha.4 (2026-12-19)
 
-### Improvements
+### Highlights
 
 - **Filter Non-Battery Magnetic Charging Docks** (`routes.rs`, `hid_enum.rs`): Added `is_non_battery_dock` to skip non-battery power docks such as `MCHOSE MagDock` (`3837:1012`) before HID querying. Live `--detect` verified MagDock is gone while `MCHOSE A7 V2 Ultra+` (`85%`) and `MCHOSE K87 V3` (`94%`) continue reading cleanly.
 - **Protocol Reader Hit Cache** (`cache.rs`, `readers.rs`, `hid_enum.rs`, `lib.rs`): Persists the last successful protocol reader per physical device instance in `BatteryCache` (backward-compatible with existing cache JSON) to fast-path startup and resume polling, with automatic fallback to full vendor dispatch on failure.
