@@ -999,9 +999,11 @@ impl AppState {
         let hide_for_slid_out = taskbar_geo
             .map(|g| taskbar::is_taskbar_currently_slid_out(&g))
             .unwrap_or(false);
-        let hide_for_fullscreen = mode != SurfaceMode::Taskbar
-            && self.settings.fullscreen_auto_hide
-            && taskbar::is_fullscreen_busy();
+        let hide_for_fullscreen = if let Some(geo) = taskbar_geo {
+            taskbar::is_taskbar_covered_by_fullscreen(geo.hwnd, shwnd)
+        } else {
+            self.settings.fullscreen_auto_hide && taskbar::is_fullscreen_busy()
+        };
         self.temp_hidden = hide_for_slid_out || hide_for_fullscreen;
 
         if dib.present_to_layered_window(shwnd, px, py, alpha).is_ok() {
@@ -1121,12 +1123,13 @@ impl AppState {
                 None,
                 offset,
             );
-            let slid_out = taskbar::is_taskbar_currently_slid_out(geo);
+            let hide_sec = taskbar::is_taskbar_currently_slid_out(geo)
+                || taskbar::is_taskbar_covered_by_fullscreen(geo.hwnd, sh);
             if dib.present_to_layered_window(sh, sx, sy, alpha).is_ok() {
                 unsafe {
-                    let _ = ShowWindow(sh, if slid_out { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                    let _ = ShowWindow(sh, if hide_sec { SW_HIDE } else { SW_SHOWNOACTIVATE });
                 }
-                if !slid_out {
+                if !hide_sec {
                     taskbar::ensure_taskbar_order(sh, geo.hwnd);
                 }
             }
@@ -1171,20 +1174,30 @@ impl AppState {
             return;
         }
 
-        // 自动隐藏任务栏感知：任务栏缩起时自动隐藏胶囊，滑出瞬间恢复
-        let slid_out = taskbar::is_taskbar_currently_slid_out(&geo);
-        if slid_out != self.temp_hidden {
-            self.temp_hidden = slid_out;
+        // 自动隐藏任务栏或全屏视频/游戏覆盖：立即隐藏胶囊，退出后自动恢复
+        let want_hide = taskbar::is_taskbar_currently_slid_out(&geo)
+            || taskbar::is_taskbar_covered_by_fullscreen(geo.hwnd, shwnd);
+        if want_hide != self.temp_hidden {
+            self.temp_hidden = want_hide;
             self.set_taskbar_timer_fast();
             unsafe {
-                let _ = ShowWindow(shwnd, if slid_out { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                let _ = ShowWindow(shwnd, if want_hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
             }
-            if !slid_out {
+            if !want_hide {
                 self.redraw_surface(self_ptr);
             }
-            return;
         }
-        if slid_out {
+        // 同步各副屏任务栏独立的全屏/自动隐藏状态（单屏全屏不影响另一块屏）
+        for &(sec_sh, sec_bar) in &self.secondary_surfaces {
+            let sec_hide = taskbar::is_taskbar_covered_by_fullscreen(sec_bar, sec_sh);
+            unsafe {
+                let _ = ShowWindow(sec_sh, if sec_hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
+            }
+            if !sec_hide {
+                taskbar::ensure_taskbar_order(sec_sh, sec_bar);
+            }
+        }
+        if want_hide {
             return;
         }
 
@@ -1195,9 +1208,6 @@ impl AppState {
             return;
         }
         taskbar::ensure_taskbar_order(shwnd, geo.hwnd);
-        for &(sec_sh, sec_bar) in &self.secondary_surfaces {
-            taskbar::ensure_taskbar_order(sec_sh, sec_bar);
-        }
 
         // 拖拽过程中由鼠标实时定位，定时器不抢位；平时仅当任务栏/托盘位置改变时重定位
         if self.tb_dragging {
@@ -1223,11 +1233,11 @@ impl AppState {
                 self.set_taskbar_timer_fast();
                 self.redraw_surface(self_ptr);
             } else {
-                // 连续稳定无变化时自动降频至 4s 守护（平时依赖零耗电 WinEventHook），极大减少唤醒
+                // 连续稳定无变化时自动降频至 1s 轻量检测（既确保同窗口网页全屏秒级隐藏，又保持 0% 闲置 CPU）
                 self.taskbar_stable_ticks = self.taskbar_stable_ticks.saturating_add(1);
                 if self.taskbar_stable_ticks >= 8 && !self.taskbar_timer_slow {
                     unsafe {
-                        SetTimer(self.host_hwnd, TIMER_TASKBAR_ORDER, 4000, None);
+                        SetTimer(self.host_hwnd, TIMER_TASKBAR_ORDER, 1000, None);
                     }
                     self.taskbar_timer_slow = true;
                 }
@@ -1235,19 +1245,48 @@ impl AppState {
         }
     }
 
-    fn enforce_taskbar_zorder_now(&self) {
-        if self.settings.resolved_surface_mode() != SurfaceMode::Taskbar
-            || self.settings.surface_hidden
-            || self.temp_hidden
-        {
+    fn enforce_taskbar_zorder_now(&mut self) {
+        let mode = self.settings.resolved_surface_mode();
+        if self.settings.surface_hidden || mode == SurfaceMode::TrayOnly {
+            return;
+        }
+        if mode != SurfaceMode::Taskbar {
+            if let Some(shwnd) = self.surface_hwnd {
+                let want_hide = self.settings.fullscreen_auto_hide && taskbar::is_fullscreen_busy();
+                if want_hide != self.temp_hidden {
+                    self.temp_hidden = want_hide;
+                    unsafe {
+                        let _ = ShowWindow(
+                            shwnd,
+                            if want_hide { SW_HIDE } else { SW_SHOWNOACTIVATE },
+                        );
+                    }
+                }
+            }
             return;
         }
         let all_bars = taskbar::query_all_taskbars(self.settings.resolved_taskbar_monitor_mode());
         if let (Some(shwnd), Some(geo)) = (self.surface_hwnd, all_bars.first()) {
-            taskbar::ensure_taskbar_order(shwnd, geo.hwnd);
+            let want_hide = taskbar::is_taskbar_currently_slid_out(geo)
+                || taskbar::is_taskbar_covered_by_fullscreen(geo.hwnd, shwnd);
+            if want_hide != self.temp_hidden {
+                self.temp_hidden = want_hide;
+                unsafe {
+                    let _ = ShowWindow(shwnd, if want_hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                }
+            }
+            if !want_hide {
+                taskbar::ensure_taskbar_order(shwnd, geo.hwnd);
+            }
         }
         for &(sec_sh, sec_bar) in &self.secondary_surfaces {
-            taskbar::ensure_taskbar_order(sec_sh, sec_bar);
+            let sec_hide = taskbar::is_taskbar_covered_by_fullscreen(sec_bar, sec_sh);
+            unsafe {
+                let _ = ShowWindow(sec_sh, if sec_hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
+            }
+            if !sec_hide {
+                taskbar::ensure_taskbar_order(sec_sh, sec_bar);
+            }
         }
     }
 

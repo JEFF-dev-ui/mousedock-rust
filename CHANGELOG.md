@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.0.0-alpha.7 (2026-12-19)
+
+### Bug Fixes
+
+- **Fix Taskbar Capsule Staying Visible Over Fullscreen Videos & Games** (`taskbar.rs`, `ui.rs`):
+  - Fixed taskbar-mode capsules remaining visible on top of fullscreen videos (browser/UWP/F11) and borderless fullscreen games because fullscreen auto-hide previously skipped `SurfaceMode::Taskbar` and only lowered Z-order without calling `SW_HIDE`.
+  - Added per-monitor `is_taskbar_covered_by_fullscreen` comparing the active foreground window against the monitor's full `rcMonitor` bounds (never mis-triggering on regular maximized windows confined to `rcWork`) combined with `SHQueryUserNotificationState`.
+  - Wired instant `SW_HIDE` / `SW_SHOWNOACTIVATE` transitions into `WinEventHook` plus 1s lightweight polling for same-window web-fullscreen toggles, with independent per-screen handling for multi-monitor setups.
+
 ## v2.0.0-alpha.6 (2026-12-19)
 
 ### Highlights

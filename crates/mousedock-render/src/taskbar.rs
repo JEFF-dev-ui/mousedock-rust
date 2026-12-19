@@ -20,13 +20,14 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::Shell::{
     SHAppBarMessage, SHQueryUserNotificationState, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETSTATE,
-    ABM_GETTASKBARPOS, ABS_AUTOHIDE, APPBARDATA, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
+    ABM_GETTASKBARPOS, ABS_AUTOHIDE, APPBARDATA, QUNS_BUSY, QUNS_PRESENTATION_MODE,
+    QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow, GetParent, GetWindow,
-    GetWindowLongW, GetWindowRect, IsWindow, IsWindowVisible, SetWindowPos, GWL_STYLE, GW_HWNDPREV,
-    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, WS_CHILD,
+    GetWindowLongW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, SetWindowPos, GWL_STYLE,
+    GW_HWNDPREV, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, WS_CHILD,
 };
 
 fn wide(s: &str) -> Vec<u16> {
@@ -300,6 +301,40 @@ mod tests {
         assert_eq!(tx + 180, 2040 - 8);
         assert_eq!(cx, 420);
     }
+
+    #[test]
+    fn distinguishes_true_fullscreen_from_maximized_window() {
+        let mon = RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        // 普通最大化窗口只占工作区（底部留给任务栏 60px），不应判定为全屏
+        let maximized = RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1380,
+        };
+        assert!(!rect_covers_monitor(maximized, mon));
+
+        // 真正全屏视频/F11/无边框全屏游戏覆盖完整显示器（允许 2px 边框容差）
+        let fullscreen = RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        assert!(rect_covers_monitor(fullscreen, mon));
+        let borderless_1px = RECT {
+            left: 1,
+            top: 0,
+            right: 2559,
+            bottom: 1440,
+        };
+        assert!(rect_covers_monitor(borderless_1px, mon));
+    }
 }
 
 /// 轻量纯 Win32 查询主任务栏与系统通知区位置（零阻塞风险）。
@@ -399,12 +434,108 @@ pub fn is_taskbar_currently_slid_out(geo: &TaskbarGeometry) -> bool {
     }
 }
 
-/// 通过系统原生 `SHQueryUserNotificationState` 检测全屏游戏 / 全屏视频免打扰状态。
+fn rect_covers_monitor(fg: RECT, mon: RECT) -> bool {
+    fg.left <= mon.left + 2
+        && fg.top <= mon.top + 2
+        && fg.right >= mon.right - 2
+        && fg.bottom >= mon.bottom - 2
+}
+
+unsafe fn is_shell_or_desktop_class(hwnd: HWND) -> bool {
+    let mut cls_buf = [0u16; 64];
+    let n = GetClassNameW(hwnd, &mut cls_buf) as usize;
+    let cls = String::from_utf16_lossy(&cls_buf[..n]);
+    matches!(
+        cls.as_str(),
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "Windows.UI.Core.CoreWindow"
+            | "XamlExplorerHostIslandWindow"
+            | "MouseDockRustHostWnd"
+            | "MouseDockRustSurfaceWnd"
+            | "MouseDockRustFlyoutWnd"
+            | "MouseDockRustSettingsWnd"
+    )
+}
+
+/// 精确判断目标任务栏所在显示器当前是否被全屏视频/游戏/F11 浏览器覆盖：
+/// - 排除桌面、任务栏、开始菜单及 MouseDock 自身窗口；
+/// - 对比完整显示器边界 `rcMonitor`（绝不误伤只占 `rcWork` 的普通最大化窗口）；
+/// - 同时叠加系统 `SHQueryUserNotificationState` 的 D3D 独占全屏检测。
+pub fn is_taskbar_covered_by_fullscreen(taskbar_hwnd: HWND, strip_hwnd: HWND) -> bool {
+    unsafe {
+        if taskbar_hwnd.0.is_null() || !IsWindow(taskbar_hwnd).as_bool() {
+            return false;
+        }
+        let fg = GetForegroundWindow();
+        if fg.0.is_null()
+            || fg == strip_hwnd
+            || fg == taskbar_hwnd
+            || !IsWindowVisible(fg).as_bool()
+            || IsIconic(fg).as_bool()
+            || is_shell_or_desktop_class(fg)
+        {
+            return false;
+        }
+
+        let bar_mon = MonitorFromWindow(taskbar_hwnd, MONITOR_DEFAULTTONEAREST);
+        let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        if bar_mon != fg_mon {
+            return false;
+        }
+
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut fg_rect = RECT::default();
+        if GetMonitorInfoW(bar_mon, &mut mi).as_bool()
+            && GetWindowRect(fg, &mut fg_rect).is_ok()
+            && rect_covers_monitor(fg_rect, mi.rcMonitor)
+        {
+            return true;
+        }
+
+        SHQueryUserNotificationState()
+            .map(|st| st == QUNS_RUNNING_D3D_FULL_SCREEN || st == QUNS_PRESENTATION_MODE)
+            .unwrap_or(false)
+    }
+}
+
+/// 通过系统原生 `SHQueryUserNotificationState` + 前台全屏几何检测判断全屏游戏/视频免打扰状态。
 pub fn is_fullscreen_busy() -> bool {
     unsafe {
-        SHQueryUserNotificationState()
-            .map(|st| st == QUNS_BUSY || st == QUNS_RUNNING_D3D_FULL_SCREEN)
-            .unwrap_or(false)
+        let quns = SHQueryUserNotificationState()
+            .map(|st| {
+                st == QUNS_BUSY
+                    || st == QUNS_RUNNING_D3D_FULL_SCREEN
+                    || st == QUNS_PRESENTATION_MODE
+            })
+            .unwrap_or(false);
+        if quns {
+            return true;
+        }
+        let fg = GetForegroundWindow();
+        if fg.0.is_null()
+            || !IsWindowVisible(fg).as_bool()
+            || IsIconic(fg).as_bool()
+            || is_shell_or_desktop_class(fg)
+        {
+            return false;
+        }
+        let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut fg_rect = RECT::default();
+        GetMonitorInfoW(mon, &mut mi).as_bool()
+            && GetWindowRect(fg, &mut fg_rect).is_ok()
+            && rect_covers_monitor(fg_rect, mi.rcMonitor)
     }
 }
 
@@ -679,7 +810,9 @@ pub fn ensure_taskbar_order(hwnd: HWND, taskbar_hwnd: HWND) {
         }
 
         let fg = GetForegroundWindow();
-        if foreground_covers_taskbar(fg, hwnd, taskbar_hwnd) {
+        if is_taskbar_covered_by_fullscreen(taskbar_hwnd, hwnd)
+            || foreground_covers_taskbar(fg, hwnd, taskbar_hwnd)
+        {
             let _ = SetWindowPos(
                 hwnd,
                 HWND_NOTOPMOST,
