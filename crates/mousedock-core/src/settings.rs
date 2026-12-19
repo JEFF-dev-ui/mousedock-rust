@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{SurfaceMode, TaskbarAnchor, TaskbarStyle};
+use crate::model::{SurfaceMode, TaskbarAnchor, TaskbarMonitorMode, TaskbarStyle};
 
 /// 持久化配置（字段名与原 C# %APPDATA%\MouseDock\settings.json 保持兼容，
 /// 忽略已移除的桌宠/壁纸/角色大图字段，反序列化不报错）。
@@ -37,6 +37,16 @@ pub struct AppSettings {
     pub taskbar_bg_opacity: u8,
     /// 任务栏胶囊图标与电量文字的紧凑间距微调（逻辑像素 `-6..=4`，负值更紧凑，默认 `0`）。
     pub taskbar_item_gap: i8,
+    /// 多显示器任务栏显示策略：`primary`（默认）/ `all`（主副屏全部）/ `secondary`（仅副屏）。
+    pub taskbar_monitor_mode: String,
+    /// 全屏游戏/视频时自动临时隐藏悬浮卡片/迷你条/边缘窗（退出全屏自动恢复）。
+    pub fullscreen_auto_hide: bool,
+    /// 自定义任务栏文字颜色（`#RRGGBB`，空串表示自动跟随系统深浅色）。
+    pub taskbar_text_color: String,
+    /// 自定义低电量告警颜色（`#RRGGBB`，空串表示跟随主题）。
+    pub low_battery_color: String,
+    /// 自定义充电中强调颜色（`#RRGGBB`，空串表示跟随主题）。
+    pub charging_color: String,
     pub continuous_battery_ring: bool,
     pub edge_vertical_position: f64,
     pub edge_inset: f64,
@@ -77,6 +87,11 @@ impl Default for AppSettings {
             taskbar_custom_x: None,
             taskbar_bg_opacity: 75,
             taskbar_item_gap: 0,
+            taskbar_monitor_mode: "primary".to_string(),
+            fullscreen_auto_hide: true,
+            taskbar_text_color: String::new(),
+            low_battery_color: String::new(),
+            charging_color: String::new(),
             continuous_battery_ring: false,
             edge_vertical_position: 0.5,
             edge_inset: 10.0,
@@ -115,6 +130,14 @@ impl AppSettings {
 
     pub fn set_taskbar_anchor(&mut self, anchor: TaskbarAnchor) {
         self.taskbar_anchor = anchor.as_setting().to_string();
+    }
+
+    pub fn resolved_taskbar_monitor_mode(&self) -> TaskbarMonitorMode {
+        TaskbarMonitorMode::from_setting(&self.taskbar_monitor_mode)
+    }
+
+    pub fn set_taskbar_monitor_mode(&mut self, mode: TaskbarMonitorMode) {
+        self.taskbar_monitor_mode = mode.as_setting().to_string();
     }
 
     pub fn normalized_refresh_seconds(&self) -> u64 {

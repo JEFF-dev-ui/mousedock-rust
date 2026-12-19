@@ -28,6 +28,18 @@ impl Color {
             self.a as f32 / 255.0,
         )
     }
+
+    /// 解析 `#RRGGBB` 或 `RRGGBB` 十六进制颜色字符串。
+    pub fn from_hex(raw: &str) -> Option<Self> {
+        let s = raw.trim().trim_start_matches('#');
+        if s.len() != 6 {
+            return None;
+        }
+        let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+        Some(Self::rgb(r, g, b))
+    }
 }
 
 /// 1:1 复刻原版 MouseDock.Models.ThemePreset（渐变底色 + 双强调色 + 文字层级）。
@@ -145,5 +157,16 @@ impl ThemePalette {
             Some(_) => self.ring_fill,
             None => self.text_secondary,
         }
+    }
+
+    /// 叠加用户自定义的低电告警色与充电高亮色（空串或无效格式自动沿用主题默认）。
+    pub fn with_custom_colors(mut self, low_hex: &str, charging_hex: &str) -> Self {
+        if let Some(c) = Color::from_hex(low_hex) {
+            self.accent_low = c;
+        }
+        if let Some(c) = Color::from_hex(charging_hex) {
+            self.accent_charging = c;
+        }
+        self
     }
 }

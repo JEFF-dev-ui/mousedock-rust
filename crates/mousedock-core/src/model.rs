@@ -143,6 +143,64 @@ impl TaskbarAnchor {
     }
 }
 
+/// 多显示器任务栏显示策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskbarMonitorMode {
+    /// 仅在主显示器任务栏显示（默认）。
+    Primary,
+    /// 在主显示器与全部副显示器任务栏同步显示。
+    All,
+    /// 仅在副显示器任务栏显示（无副屏时自动安全回退主屏）。
+    Secondary,
+}
+
+impl TaskbarMonitorMode {
+    pub fn from_setting(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "all" => Self::All,
+            "secondary" => Self::Secondary,
+            _ => Self::Primary,
+        }
+    }
+
+    pub fn as_setting(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::All => "all",
+            Self::Secondary => "secondary",
+        }
+    }
+}
+
+/// 真无线（TWS）分项电量模型（左耳 / 右耳 / 充电仓，各项均需来自已验证协议字节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TwsBattery {
+    pub left: Option<u8>,
+    pub right: Option<u8>,
+    pub case: Option<u8>,
+}
+
+impl TwsBattery {
+    pub fn summary(&self) -> Option<String> {
+        let mut parts = Vec::with_capacity(3);
+        if let Some(l) = self.left.filter(|&v| v <= 100) {
+            parts.push(format!("L {l}%"));
+        }
+        if let Some(r) = self.right.filter(|&v| v <= 100) {
+            parts.push(format!("R {r}%"));
+        }
+        if let Some(c) = self.case.filter(|&v| v <= 100) {
+            parts.push(format!("仓 {c}%"));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" · "))
+        }
+    }
+}
+
 /// 一次经过协议校验后的电量读数。
 ///
 /// 严守项目红线：`level` 必须是经过已验证帧解析的 `0..=100` 值，绝不从未验证字节推断。
@@ -210,6 +268,9 @@ pub struct DeviceInfo {
     pub recognition_enabled: bool,
     /// 硬件 DPI；`None` 表示未知或不支持。
     pub dpi: Option<u32>,
+    /// 真无线耳机分项电量（左耳/右耳/充电仓）；普通外设为 `None`。
+    #[serde(default)]
+    pub tws_battery: Option<TwsBattery>,
     pub note: String,
     pub diagnostic: String,
 }
@@ -270,6 +331,118 @@ impl DeviceInfo {
         }
         matches!(self.level, Some(v) if v <= threshold)
     }
+
+    pub fn tws_summary(&self) -> Option<String> {
+        self.tws_battery.as_ref().and_then(TwsBattery::summary)
+    }
+}
+
+/// 归一化外设型号名用于双模连接（有线 + 2.4G / 蓝牙）去重，剥离连接方式后缀但保留型号本体。
+fn normalize_dual_mode_key(name: &str) -> String {
+    let lower = name.trim().to_ascii_lowercase();
+    let mut tokens: Vec<&str> = Vec::new();
+    for raw in lower.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if raw.is_empty() {
+            continue;
+        }
+        if matches!(
+            raw,
+            "2" | "4g"
+                | "24g"
+                | "2g"
+                | "4ghz"
+                | "24ghz"
+                | "wireless"
+                | "wired"
+                | "usb"
+                | "bt"
+                | "ble"
+                | "bluetooth"
+                | "receiver"
+                | "dongle"
+                | "gaming"
+                | "mouse"
+                | "keyboard"
+                | "headset"
+                | "mode"
+                | "rf"
+        ) {
+            continue;
+        }
+        tokens.push(raw);
+    }
+    tokens.join("")
+}
+
+fn transport_priority(transport: &str) -> u8 {
+    match transport {
+        "有线" => 3,
+        "2.4G" => 2,
+        "蓝牙" => 1,
+        _ => 0,
+    }
+}
+
+fn device_freshness_rank(d: &DeviceInfo) -> (u8, u8, u8, u8, u8) {
+    (
+        u8::from(d.level.is_some() && !d.stale),
+        u8::from(d.charging),
+        transport_priority(&d.transport),
+        u8::from(d.level.is_some() || !d.battery_band.is_empty()),
+        u8::from(!d.estimated),
+    )
+}
+
+/// 双模连接自动去重：
+/// 当同一型号无线外设同时通过不同通道在线（如插着 USB 线充 + 2.4G 接收器，或 2.4G + 蓝牙）时，
+/// 合并为单张卡片（优先保留实时读数/充电中/有线通道）；同通道内的多台同款物理设备严守隔离不合并。
+pub fn deduplicate_dual_mode_devices(devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
+    let mut out: Vec<DeviceInfo> = Vec::with_capacity(devices.len());
+    for dev in devices {
+        let key = normalize_dual_mode_key(&dev.name);
+        // 名称太短或过于泛化时不参与跨通道合并，避免误伤不同设备
+        if key.len() < 4 {
+            out.push(dev);
+            continue;
+        }
+        let dup_idx = out.iter().position(|existing| {
+            existing.kind == dev.kind
+                && existing.transport != dev.transport
+                && normalize_dual_mode_key(&existing.name) == key
+        });
+        if let Some(idx) = dup_idx {
+            let incoming_better = device_freshness_rank(&dev) > device_freshness_rank(&out[idx]);
+            if incoming_better {
+                let old = std::mem::replace(&mut out[idx], dev);
+                if out[idx].level.is_none() && old.level.is_some() {
+                    out[idx].level = old.level;
+                    out[idx].stale = old.stale;
+                    out[idx].estimated = old.estimated;
+                }
+                if out[idx].tws_battery.is_none() {
+                    out[idx].tws_battery = old.tws_battery;
+                }
+                if out[idx].custom_name.is_empty() && !old.custom_name.is_empty() {
+                    out[idx].custom_name = old.custom_name;
+                }
+            } else {
+                if out[idx].level.is_none() && dev.level.is_some() {
+                    out[idx].level = dev.level;
+                    out[idx].stale = dev.stale;
+                    out[idx].estimated = dev.estimated;
+                }
+                if out[idx].tws_battery.is_none() {
+                    out[idx].tws_battery = dev.tws_battery;
+                }
+                if out[idx].custom_name.is_empty() && !dev.custom_name.is_empty() {
+                    out[idx].custom_name = dev.custom_name;
+                }
+            }
+        } else {
+            out.push(dev);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -297,6 +470,7 @@ mod tests {
             hidden: false,
             recognition_enabled: true,
             dpi: None,
+            tws_battery: None,
             note: String::new(),
             diagnostic: String::new(),
         };
@@ -311,5 +485,65 @@ mod tests {
         let ok = BatteryReading::verified(85, true).unwrap();
         assert_eq!(ok.level, 85);
         assert!(ok.charging);
+    }
+
+    #[test]
+    fn deduplicates_dual_mode_wired_and_24g_but_keeps_same_transport_siblings() {
+        let make = |id: &str, name: &str, transport: &str, level: Option<u8>, charging: bool, stale: bool| DeviceInfo {
+            id: id.into(),
+            vid: 0x3837,
+            pid: 0x100B,
+            name: name.into(),
+            custom_name: String::new(),
+            kind: DeviceKind::Mouse,
+            transport: transport.into(),
+            handled_by: "MouseExpansion".into(),
+            level,
+            battery_band: String::new(),
+            charging,
+            stale,
+            estimated: false,
+            connected: true,
+            selected: true,
+            hidden: false,
+            recognition_enabled: true,
+            dpi: None,
+            tws_battery: None,
+            note: String::new(),
+            diagnostic: String::new(),
+        };
+
+        // 同型号 2.4G（休眠缓存）+ 有线（实时充电）应合并为 1 条并保留有线充电态
+        let deduped = deduplicate_dual_mode_devices(vec![
+            make("id-24g", "MCHOSE A7 V2 Ultra+ 2.4G", "2.4G", Some(85), false, true),
+            make("id-usb", "MCHOSE A7 V2 Ultra+ Wired", "有线", Some(88), true, false),
+        ]);
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0].transport, "有线");
+        assert_eq!(deduped[0].level, Some(88));
+        assert!(deduped[0].charging);
+
+        // 同通道两台不同物理实例绝不合并
+        let siblings = deduplicate_dual_mode_devices(vec![
+            make("id-1", "MCHOSE A7 V2 Ultra+", "2.4G", Some(85), false, false),
+            make("id-2", "MCHOSE A7 V2 Ultra+", "2.4G", Some(62), false, false),
+        ]);
+        assert_eq!(siblings.len(), 2);
+    }
+
+    #[test]
+    fn formats_tws_battery_summary_truthfully() {
+        let tws = TwsBattery {
+            left: Some(90),
+            right: Some(85),
+            case: Some(70),
+        };
+        assert_eq!(tws.summary().as_deref(), Some("L 90% · R 85% · 仓 70%"));
+        let partial = TwsBattery {
+            left: Some(100),
+            right: None,
+            case: Some(150), // 超界丢弃不伪造
+        };
+        assert_eq!(partial.summary().as_deref(), Some("L 100%"));
     }
 }

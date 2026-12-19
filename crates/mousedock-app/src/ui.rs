@@ -6,9 +6,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use mousedock_core::theme::Color;
 use mousedock_core::{
-    AppSettings, BatteryCache, DeviceInfo, SettingsStore, SurfaceMode, TaskbarAnchor, TaskbarStyle,
-    ThemePalette,
+    AppSettings, BatteryCache, DeviceInfo, SettingsStore, SurfaceMode, TaskbarAnchor,
+    TaskbarMonitorMode, TaskbarStyle, ThemePalette,
 };
 use mousedock_render::d2d::SoftwareRenderer;
 use mousedock_render::surfaces::{
@@ -45,16 +46,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, UnregisterDeviceNotification, CS_DBLCLKS, CW_USEDEFAULT, DBT_DEVICEARRIVAL,
     DBT_DEVICEREMOVECOMPLETE, DBT_DEVNODES_CHANGED, DBT_DEVTYP_DEVICEINTERFACE,
     DEVICE_NOTIFY_WINDOW_HANDLE, DEV_BROADCAST_DEVICEINTERFACE_W, EVENT_OBJECT_REORDER,
-    EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, HDEVNOTIFY, HICON, HTCAPTION,
-    HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDYES, MA_NOACTIVATE,
-    MB_ICONINFORMATION, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-    MF_UNCHECKED, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CAPTURECHANGED, WM_COMMAND,
-    WM_DESTROY, WM_DEVICECHANGE, WM_EXITSIZEMOVE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_POWERBROADCAST,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWLP_USERDATA, HDEVNOTIFY,
+    HICON, HTCAPTION, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDYES,
+    MA_NOACTIVATE, MB_ICONINFORMATION, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MF_UNCHECKED, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+    SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CAPTURECHANGED, WM_COMMAND, WM_DESTROY, WM_DEVICECHANGE,
+    WM_EXITSIZEMOVE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::flyout_win::{self, FlyoutSnapshot, WM_FLYOUT_ACTION, WM_FLYOUT_CLOSED};
@@ -64,11 +66,14 @@ const WM_TRAY_ICON: u32 = WM_APP + 1;
 const WM_SCAN_DONE: u32 = WM_APP + 2;
 const WM_TASKBAR_ZORDER: u32 = WM_APP + 3;
 const WM_BG_TOAST: u32 = WM_APP + 4;
+const WM_UPDATE_PROMPT: u32 = WM_APP + 5;
+const WM_SELF_UPDATE_EXIT: u32 = WM_APP + 6;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_SETTINGCHANGE: u32 = 0x001A;
 const TIMER_TASKBAR_ORDER: usize = 1001;
 const TIMER_CAPSULE_ANIM: usize = 1002;
 const TIMER_IDLE_TRIM: usize = 1003;
+const TIMER_AUTO_UPDATE: usize = 1004;
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -115,6 +120,22 @@ const CMD_GAP_M2: usize = 2082;
 const CMD_GAP_0: usize = 2083;
 const CMD_GAP_P2: usize = 2084;
 
+const CMD_MON_PRIMARY: usize = 2090;
+const CMD_MON_ALL: usize = 2091;
+const CMD_MON_SECONDARY: usize = 2092;
+
+const CMD_COLOR_TXT_AUTO: usize = 2094;
+const CMD_COLOR_TXT_WHITE: usize = 2095;
+const CMD_COLOR_TXT_DARK: usize = 2096;
+const CMD_COLOR_TXT_MINT: usize = 2097;
+const CMD_COLOR_TXT_AMBER: usize = 2098;
+const CMD_COLOR_LOW_DEFAULT: usize = 2110;
+const CMD_COLOR_LOW_ORANGE: usize = 2111;
+const CMD_COLOR_LOW_PINK: usize = 2112;
+const CMD_COLOR_CHG_DEFAULT: usize = 2115;
+const CMD_COLOR_CHG_GREEN: usize = 2116;
+const CMD_COLOR_CHG_VIOLET: usize = 2117;
+
 const CMD_THEME_DUSK: usize = 2101;
 const CMD_THEME_MINT: usize = 2102;
 const CMD_THEME_CLOUD: usize = 2103;
@@ -124,6 +145,9 @@ const CMD_REFRESH_NOW: usize = 2201;
 const CMD_TOGGLE_MULTI_TRAY: usize = 2204;
 const CMD_TOGGLE_SAFE_MODE: usize = 2202;
 const CMD_TOGGLE_AUTOSTART: usize = 2203;
+const CMD_TOGGLE_FULLSCREEN_HIDE: usize = 2205;
+const CMD_TOGGLE_CLICK_THROUGH: usize = 2206;
+const CMD_TOGGLE_AUTO_UPDATE: usize = 2207;
 const CMD_DPI_400: usize = 2210;
 const CMD_DPI_800: usize = 2211;
 const CMD_DPI_1200: usize = 2212;
@@ -204,15 +228,23 @@ struct AppState {
     hinstance: HMODULE,
     store: SettingsStore,
     settings: AppSettings,
-    renderer: SoftwareRenderer,
+    /// 按需懒创建的软件 D2D/DWrite 渲染器：静置 12 秒后主动释放以将私有内存压到最低，下次绘制毫秒级重建。
+    renderer: Option<SoftwareRenderer>,
     /// 隐藏主控制窗：拥有托盘、热插拔监听、休眠监听、定时器与设置消息。
     host_hwnd: HWND,
     /// 按需创建的显示窗：任务栏模式下直接为 Shell_TrayWnd 原生 WS_CHILD，其余模式为独立 WS_POPUP。
     surface_hwnd: Option<HWND>,
+    /// 多显示器副任务栏同步胶囊窗口列表：`(mirror_hwnd, secondary_bar_hwnd)`。
+    secondary_surfaces: Vec<(HWND, HWND)>,
     surface_is_taskbar_child: bool,
     surface_taskbar_parent: Option<HWND>,
     /// 若当前 Shell_TrayWnd 拒绝跨进程挂载（0x80070005），记录下来绝不反复销毁重建！
     attach_denied_bar: Option<HWND>,
+    /// 自动隐藏任务栏缩起或全屏游戏/视频期间的临时隐藏标志（绝不改写用户 `surface_hidden` 配置）。
+    temp_hidden: bool,
+    taskbar_stable_ticks: u32,
+    taskbar_timer_slow: bool,
+    last_dpi: Option<u32>,
     win_event_hooks: Vec<HWINEVENTHOOK>,
     settings_hwnd: Option<HWND>,
     flyout_hwnd: Option<HWND>,
@@ -251,7 +283,55 @@ struct AppState {
 
 impl AppState {
     fn palette(&self) -> ThemePalette {
-        ThemePalette::by_id(&self.settings.theme_id)
+        ThemePalette::by_id(&self.settings.theme_id).with_custom_colors(
+            &self.settings.low_battery_color,
+            &self.settings.charging_color,
+        )
+    }
+
+    fn ensure_renderer_ready(&mut self) -> bool {
+        if self.renderer.is_none() {
+            self.renderer = SoftwareRenderer::new().ok();
+        }
+        self.renderer.is_some()
+    }
+
+    fn query_audio_snapshot() -> (Option<u8>, bool, Option<bool>) {
+        let eps = mousedock_hal::audio::enumerate_audio_endpoints();
+        let out = eps.iter().find(|e| !e.is_capture && e.is_default);
+        let mic = eps.iter().find(|e| e.is_capture && e.is_default);
+        (
+            out.and_then(|e| e.volume),
+            out.and_then(|e| e.muted).unwrap_or(false),
+            mic.and_then(|e| e.muted),
+        )
+    }
+
+    fn build_flyout_snapshot(&self) -> FlyoutSnapshot {
+        let (audio_volume, audio_muted, mic_muted) = Self::query_audio_snapshot();
+        let dev_dpi = self
+            .devices
+            .iter()
+            .find(|d| d.is_display_eligible() && d.dpi.is_some())
+            .and_then(|d| d.dpi);
+        FlyoutSnapshot {
+            settings: self.settings.clone(),
+            devices: self.devices.clone(),
+            current_dpi: dev_dpi.or(self.last_dpi),
+            audio_volume,
+            audio_muted,
+            mic_muted,
+        }
+    }
+
+    fn set_taskbar_timer_fast(&mut self) {
+        self.taskbar_stable_ticks = 0;
+        if self.taskbar_timer_slow {
+            unsafe {
+                SetTimer(self.host_hwnd, TIMER_TASKBAR_ORDER, 400, None);
+            }
+            self.taskbar_timer_slow = false;
+        }
     }
 
     fn visible_devices(&self) -> Vec<&DeviceInfo> {
@@ -288,17 +368,11 @@ impl AppState {
 
     fn sync_flyout_window(&self) {
         if let Some(fhwnd) = self.flyout_hwnd {
-            flyout_win::update_snapshot(
-                fhwnd,
-                FlyoutSnapshot {
-                    settings: self.settings.clone(),
-                    devices: self.devices.clone(),
-                },
-            );
+            flyout_win::update_snapshot(fhwnd, self.build_flyout_snapshot());
         }
     }
 
-    fn toggle_flyout(&mut self, self_ptr: *mut AppState) {
+    fn toggle_flyout(&mut self, self_ptr: *mut AppState, anchor_override: Option<HWND>) {
         if let Some(fhwnd) = self.flyout_hwnd {
             flyout_win::begin_close(fhwnd);
             return;
@@ -310,7 +384,7 @@ impl AppState {
         if recently_closed {
             return;
         }
-        let Some(shwnd) = self.surface_hwnd else {
+        let Some(shwnd) = anchor_override.or(self.surface_hwnd) else {
             self.show_context_menu(self_ptr, true);
             return;
         };
@@ -319,11 +393,8 @@ impl AppState {
             self.show_context_menu(self_ptr, true);
             return;
         }
-        let work = self.primary_work_area();
-        let snap = FlyoutSnapshot {
-            settings: self.settings.clone(),
-            devices: self.devices.clone(),
-        };
+        let work = self.work_area_for(shwnd);
+        let snap = self.build_flyout_snapshot();
         if let Some(fhwnd) = flyout_win::open_flyout(self.host_hwnd, anchor, work, snap) {
             self.flyout_hwnd = Some(fhwnd);
             self.ensure_anim_timer();
@@ -455,7 +526,19 @@ impl AppState {
         let _ = settings_win::open_or_focus(&mut self.settings_hwnd, self.host_hwnd, snap);
     }
 
+    fn destroy_secondary_surfaces(&mut self) {
+        for (sh, _) in self.secondary_surfaces.drain(..) {
+            unsafe {
+                if IsWindow(sh).as_bool() {
+                    SetWindowLongPtrW(sh, GWLP_USERDATA, 0);
+                    let _ = DestroyWindow(sh);
+                }
+            }
+        }
+    }
+
     fn destroy_surface(&mut self) {
+        self.destroy_secondary_surfaces();
         if let Some(sh) = self.surface_hwnd.take() {
             unsafe {
                 if IsWindow(sh).as_bool() {
@@ -467,6 +550,7 @@ impl AppState {
         self.surface_is_taskbar_child = false;
         self.surface_taskbar_parent = None;
         self.last_taskbar_pos = None;
+        self.temp_hidden = false;
         self.taskbar_hovered = false;
         self.taskbar_pressed = false;
         self.tb_dragging = false;
@@ -638,10 +722,14 @@ impl AppState {
         let mut desired: Vec<(u32, Option<DeviceInfo>, String)> = Vec::new();
         if self.settings.multi_tray && visible.len() > 1 {
             for (i, dev) in visible.iter().take(4).enumerate() {
+                let extra = dev
+                    .tws_summary()
+                    .map(|s| format!(" [{s}]"))
+                    .unwrap_or_default();
                 let tip = if dev.charging {
-                    format!("{} · {} (充电中)", dev.display_name(), dev.level_text())
+                    format!("{} · {}{} (充电中)", dev.display_name(), dev.level_text(), extra)
                 } else {
-                    format!("{} · {}", dev.display_name(), dev.level_text())
+                    format!("{} · {}{}", dev.display_name(), dev.level_text(), extra)
                 };
                 desired.push(((i as u32) + 1, Some((*dev).clone()), tip));
             }
@@ -654,10 +742,14 @@ impl AppState {
                     .iter()
                     .take(4)
                     .map(|d| {
+                        let extra = d
+                            .tws_summary()
+                            .map(|s| format!(" ({s})"))
+                            .unwrap_or_default();
                         if d.charging {
-                            format!("{}: {} (充电中)", d.display_name(), d.level_text())
+                            format!("{}: {}{} (充电中)", d.display_name(), d.level_text(), extra)
                         } else {
-                            format!("{}: {}", d.display_name(), d.level_text())
+                            format!("{}: {}{}", d.display_name(), d.level_text(), extra)
                         }
                     })
                     .collect::<Vec<_>>()
@@ -666,8 +758,33 @@ impl AppState {
             desired.push((1, primary, tooltip));
         }
 
+        if !self.ensure_renderer_ready() {
+            return;
+        }
+        let low_warn = self.settings.low_battery_warn;
+        let rendered_icons: Vec<(u32, HICON, String)> = {
+            let Some(ref renderer) = self.renderer else {
+                return;
+            };
+            desired
+                .into_iter()
+                .filter_map(|(slot_id, dev, tooltip)| {
+                    tray_icon::render_battery_tray_icon(
+                        renderer,
+                        dev.as_ref(),
+                        &palette,
+                        low_warn,
+                        icon_size,
+                        light_taskbar,
+                    )
+                    .ok()
+                    .map(|hicon| (slot_id, hicon, tooltip))
+                })
+                .collect()
+        };
+
         unsafe {
-            let keep_max = desired.len() as u32;
+            let keep_max = rendered_icons.len() as u32;
             let mut i = 0;
             while i < self.tray_slots.len() {
                 if self.tray_slots[i].id > keep_max {
@@ -686,17 +803,7 @@ impl AppState {
             }
         }
 
-        for (slot_id, dev, tooltip) in desired {
-            let Ok(new_icon) = tray_icon::render_battery_tray_icon(
-                &self.renderer,
-                dev.as_ref(),
-                &palette,
-                self.settings.low_battery_warn,
-                icon_size,
-                light_taskbar,
-            ) else {
-                continue;
-            };
+        for (slot_id, new_icon, tooltip) in rendered_icons {
             let mut nid = NOTIFYICONDATAW {
                 cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
                 hWnd: self.host_hwnd,
@@ -797,11 +904,12 @@ impl AppState {
             return;
         }
 
-        let taskbar_geo = if mode == SurfaceMode::Taskbar {
-            taskbar::query_taskbar()
+        let all_bars = if mode == SurfaceMode::Taskbar {
+            taskbar::query_all_taskbars(self.settings.resolved_taskbar_monitor_mode())
         } else {
-            None
+            Vec::new()
         };
+        let taskbar_geo = all_bars.first().copied();
         let was_created = self.surface_hwnd.is_none();
         let Some(shwnd) = self.ensure_surface_window(self_ptr, mode, taskbar_geo.map(|g| g.hwnd))
         else {
@@ -811,11 +919,37 @@ impl AppState {
             self.anim_appear_t = 0.15;
             self.ensure_anim_timer();
         }
+        if !self.ensure_renderer_ready() {
+            return;
+        }
+
+        // 非任务栏悬浮窗同步应用鼠标穿透（WS_EX_TRANSPARENT）
+        if mode != SurfaceMode::Taskbar {
+            unsafe {
+                let cur_ex = GetWindowLongPtrW(shwnd, GWL_EXSTYLE);
+                let next_ex = if self.settings.click_through {
+                    cur_ex | (WS_EX_TRANSPARENT.0 as isize)
+                } else {
+                    cur_ex & !(WS_EX_TRANSPARENT.0 as isize)
+                };
+                if next_ex != cur_ex {
+                    SetWindowLongPtrW(shwnd, GWL_EXSTYLE, next_ex);
+                    let _ = SetWindowPos(
+                        shwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                }
+            }
+        }
 
         let ref_hwnd = taskbar_geo.map(|g| g.hwnd).unwrap_or(shwnd);
         let scale = self.dpi_scale(ref_hwnd);
         let palette = self.palette();
-        let visible = self.visible_devices();
         let opts = SurfaceRenderOptions {
             low_threshold: self.settings.low_battery_warn,
             scale,
@@ -831,12 +965,19 @@ impl AppState {
             },
             continuous_ring: self.settings.continuous_battery_ring,
             taskbar_light_theme: is_system_light_taskbar(),
+            taskbar_text_color: Color::from_hex(&self.settings.taskbar_text_color),
             taskbar_size_percent: self.settings.taskbar_size_percent as f32,
             always_on_top: self.settings.always_on_top,
         };
-        let Ok(dib) = surfaces::render_surface(&self.renderer, mode, &visible, &palette, opts)
-        else {
-            return;
+        let dib = {
+            let visible = self.visible_devices();
+            let Some(ref renderer) = self.renderer else {
+                return;
+            };
+            match surfaces::render_surface(renderer, mode, &visible, &palette, opts) {
+                Ok(d) => d,
+                Err(_) => return,
+            }
         };
 
         self.surface_width = dib.width;
@@ -855,56 +996,208 @@ impl AppState {
             1.0
         };
         let alpha = (base_alpha * appear_mul * 255.0).round().clamp(1.0, 255.0) as u8;
+        let hide_for_slid_out = taskbar_geo
+            .map(|g| taskbar::is_taskbar_currently_slid_out(&g))
+            .unwrap_or(false);
+        let hide_for_fullscreen = mode != SurfaceMode::Taskbar
+            && self.settings.fullscreen_auto_hide
+            && taskbar::is_fullscreen_busy();
+        self.temp_hidden = hide_for_slid_out || hide_for_fullscreen;
+
         if dib.present_to_layered_window(shwnd, px, py, alpha).is_ok() {
             unsafe {
-                let _ = ShowWindow(shwnd, SW_SHOWNOACTIVATE);
+                let _ = ShowWindow(
+                    shwnd,
+                    if self.temp_hidden { SW_HIDE } else { SW_SHOWNOACTIVATE },
+                );
             }
-            if let Some(geo) = taskbar_geo {
-                taskbar::ensure_taskbar_order(shwnd, geo.hwnd);
-            } else {
+            if !self.temp_hidden {
+                if let Some(geo) = taskbar_geo {
+                    taskbar::ensure_taskbar_order(shwnd, geo.hwnd);
+                } else {
+                    unsafe {
+                        let z = if self.settings.always_on_top {
+                            HWND_TOPMOST
+                        } else {
+                            HWND_NOTOPMOST
+                        };
+                        let _ = SetWindowPos(
+                            shwnd,
+                            z,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            }
+        }
+
+        // 多显示器副任务栏同步胶囊（仅当模式为 Taskbar 且存在额外副任务栏时创建，零浪费）
+        if mode == SurfaceMode::Taskbar && all_bars.len() > 1 {
+            self.sync_secondary_taskbars(self_ptr, &all_bars[1..], &dib, alpha);
+        } else {
+            self.destroy_secondary_surfaces();
+        }
+    }
+
+    fn sync_secondary_taskbars(
+        &mut self,
+        self_ptr: *mut AppState,
+        extra_bars: &[taskbar::TaskbarGeometry],
+        dib: &mousedock_render::d2d::DibSurface,
+        alpha: u8,
+    ) {
+        let target_bars: Vec<HWND> = extra_bars.iter().map(|g| g.hwnd).collect();
+        // 清理已消失或不再需要的副任务栏镜像窗
+        let mut i = 0;
+        while i < self.secondary_surfaces.len() {
+            let (sh, bh) = self.secondary_surfaces[i];
+            let keep = target_bars.contains(&bh) && unsafe { IsWindow(sh).as_bool() };
+            if !keep {
+                self.secondary_surfaces.remove(i);
                 unsafe {
-                    let z = if self.settings.always_on_top {
-                        HWND_TOPMOST
-                    } else {
-                        HWND_NOTOPMOST
-                    };
-                    let _ = SetWindowPos(
-                        shwnd,
-                        z,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                    );
+                    if IsWindow(sh).as_bool() {
+                        SetWindowLongPtrW(sh, GWLP_USERDATA, 0);
+                        let _ = DestroyWindow(sh);
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
+
+        let cls = wide(SURFACE_CLASS);
+        let title = wide("MouseDock");
+        let anchor = self.settings.resolved_taskbar_anchor();
+        let offset_base = self.settings.taskbar_icon_offset;
+
+        for geo in extra_bars {
+            let sh = if let Some((existing, _)) =
+                self.secondary_surfaces.iter().find(|(_, bh)| *bh == geo.hwnd)
+            {
+                *existing
+            } else {
+                let created = unsafe {
+                    CreateWindowExW(
+                        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                        PCWSTR(cls.as_ptr()),
+                        PCWSTR(title.as_ptr()),
+                        WS_POPUP,
+                        CW_USEDEFAULT,
+                        CW_USEDEFAULT,
+                        1,
+                        1,
+                        None,
+                        None,
+                        self.hinstance,
+                        None,
+                    )
+                    .ok()
+                };
+                let Some(h) = created else { continue };
+                disable_ime(h);
+                unsafe {
+                    SetWindowLongPtrW(h, GWLP_USERDATA, self_ptr as isize);
+                }
+                self.secondary_surfaces.push((h, geo.hwnd));
+                h
+            };
+
+            let scale = self.dpi_scale(geo.hwnd);
+            let offset = (offset_base * scale as f64).round() as i32;
+            let eff_anchor = if anchor == TaskbarAnchor::Custom {
+                TaskbarAnchor::Left
+            } else {
+                anchor
+            };
+            let (sx, sy) = taskbar::compute_capsule_position(
+                geo,
+                dib.width,
+                dib.height,
+                eff_anchor,
+                None,
+                offset,
+            );
+            let slid_out = taskbar::is_taskbar_currently_slid_out(geo);
+            if dib.present_to_layered_window(sh, sx, sy, alpha).is_ok() {
+                unsafe {
+                    let _ = ShowWindow(sh, if slid_out { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                }
+                if !slid_out {
+                    taskbar::ensure_taskbar_order(sh, geo.hwnd);
                 }
             }
         }
     }
 
     fn maintain_taskbar_attachment(&mut self, self_ptr: *mut AppState) {
-        if self.settings.resolved_surface_mode() != SurfaceMode::Taskbar
-            || self.settings.surface_hidden
-        {
+        let mode = self.settings.resolved_surface_mode();
+        if self.settings.surface_hidden || mode == SurfaceMode::TrayOnly {
             return;
         }
-        let Some(geo) = taskbar::query_taskbar() else {
+
+        // 非任务栏悬浮窗：全屏游戏/观影自动免打扰隐藏与退出恢复
+        if mode != SurfaceMode::Taskbar {
+            if let Some(shwnd) = self.surface_hwnd {
+                let want_hide = self.settings.fullscreen_auto_hide && taskbar::is_fullscreen_busy();
+                if want_hide != self.temp_hidden {
+                    self.temp_hidden = want_hide;
+                    unsafe {
+                        let _ = ShowWindow(
+                            shwnd,
+                            if want_hide { SW_HIDE } else { SW_SHOWNOACTIVATE },
+                        );
+                    }
+                }
+            }
+            return;
+        }
+
+        let all_bars = taskbar::query_all_taskbars(self.settings.resolved_taskbar_monitor_mode());
+        let Some(geo) = all_bars.first().copied() else {
             return;
         };
         let Some(shwnd) = self.surface_hwnd else {
+            self.set_taskbar_timer_fast();
             self.redraw_surface(self_ptr);
             return;
         };
         if !unsafe { IsWindow(shwnd).as_bool() } {
+            self.set_taskbar_timer_fast();
             self.redraw_surface(self_ptr);
             return;
         }
+
+        // 自动隐藏任务栏感知：任务栏缩起时自动隐藏胶囊，滑出瞬间恢复
+        let slid_out = taskbar::is_taskbar_currently_slid_out(&geo);
+        if slid_out != self.temp_hidden {
+            self.temp_hidden = slid_out;
+            self.set_taskbar_timer_fast();
+            unsafe {
+                let _ = ShowWindow(shwnd, if slid_out { SW_HIDE } else { SW_SHOWNOACTIVATE });
+            }
+            if !slid_out {
+                self.redraw_surface(self_ptr);
+            }
+            return;
+        }
+        if slid_out {
+            return;
+        }
+
         // 仅当当前 bar 尚未被拒绝且未挂载时才尝试重挂，杜绝反复销毁重建闪烁
         if self.attach_denied_bar != Some(geo.hwnd) && !taskbar::is_attached_to(shwnd, geo.hwnd) {
+            self.set_taskbar_timer_fast();
             self.redraw_surface(self_ptr);
             return;
         }
         taskbar::ensure_taskbar_order(shwnd, geo.hwnd);
+        for &(sec_sh, sec_bar) in &self.secondary_surfaces {
+            taskbar::ensure_taskbar_order(sec_sh, sec_bar);
+        }
 
         // 拖拽过程中由鼠标实时定位，定时器不抢位；平时仅当任务栏/托盘位置改变时重定位
         if self.tb_dragging {
@@ -925,8 +1218,19 @@ impl AppState {
                 custom_x,
                 offset,
             );
-            if self.last_taskbar_pos != Some(desired) {
+            let secondary_mismatch = all_bars.len().saturating_sub(1) != self.secondary_surfaces.len();
+            if self.last_taskbar_pos != Some(desired) || secondary_mismatch {
+                self.set_taskbar_timer_fast();
                 self.redraw_surface(self_ptr);
+            } else {
+                // 连续稳定无变化时自动降频至 4s 守护（平时依赖零耗电 WinEventHook），极大减少唤醒
+                self.taskbar_stable_ticks = self.taskbar_stable_ticks.saturating_add(1);
+                if self.taskbar_stable_ticks >= 8 && !self.taskbar_timer_slow {
+                    unsafe {
+                        SetTimer(self.host_hwnd, TIMER_TASKBAR_ORDER, 4000, None);
+                    }
+                    self.taskbar_timer_slow = true;
+                }
             }
         }
     }
@@ -934,11 +1238,16 @@ impl AppState {
     fn enforce_taskbar_zorder_now(&self) {
         if self.settings.resolved_surface_mode() != SurfaceMode::Taskbar
             || self.settings.surface_hidden
+            || self.temp_hidden
         {
             return;
         }
-        if let (Some(shwnd), Some(geo)) = (self.surface_hwnd, taskbar::query_taskbar()) {
+        let all_bars = taskbar::query_all_taskbars(self.settings.resolved_taskbar_monitor_mode());
+        if let (Some(shwnd), Some(geo)) = (self.surface_hwnd, all_bars.first()) {
             taskbar::ensure_taskbar_order(shwnd, geo.hwnd);
+        }
+        for &(sec_sh, sec_bar) in &self.secondary_surfaces {
+            taskbar::ensure_taskbar_order(sec_sh, sec_bar);
         }
     }
 
@@ -1010,9 +1319,9 @@ impl AppState {
         }
     }
 
-    fn primary_work_area(&self) -> RECT {
+    fn work_area_for(&self, hwnd: HWND) -> RECT {
         unsafe {
-            let mon = MonitorFromWindow(self.host_hwnd, MONITOR_DEFAULTTOPRIMARY);
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
             let mut info = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                 ..Default::default()
@@ -1028,6 +1337,10 @@ impl AppState {
                 }
             }
         }
+    }
+
+    fn primary_work_area(&self) -> RECT {
+        self.work_area_for(self.host_hwnd)
     }
 
     fn show_context_menu(&mut self, self_ptr: *mut AppState, anchor_above_surface: bool) {
@@ -1182,6 +1495,22 @@ impl AppState {
                 let title = wide("任务栏图文间距");
                 let _ = AppendMenuW(menu, MF_POPUP, gap_menu.0 as usize, PCWSTR(title.as_ptr()));
             }
+
+            // 多显示器任务栏显示策略子菜单
+            if let Ok(mon_menu) = CreatePopupMenu() {
+                let cur_mon = self.settings.resolved_taskbar_monitor_mode();
+                for (id, mode_opt, label) in [
+                    (CMD_MON_PRIMARY, TaskbarMonitorMode::Primary, "仅主显示器（默认）"),
+                    (CMD_MON_ALL, TaskbarMonitorMode::All, "全部显示器（多屏同步）"),
+                    (CMD_MON_SECONDARY, TaskbarMonitorMode::Secondary, "仅副显示器"),
+                ] {
+                    let w = wide(label);
+                    let flags = MF_STRING | if cur_mon == mode_opt { MF_CHECKED } else { MF_UNCHECKED };
+                    let _ = AppendMenuW(mon_menu, flags, id, PCWSTR(w.as_ptr()));
+                }
+                let title = wide("任务栏显示屏幕");
+                let _ = AppendMenuW(menu, MF_POPUP, mon_menu.0 as usize, PCWSTR(title.as_ptr()));
+            }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 
             let pal = self.palette();
@@ -1189,15 +1518,70 @@ impl AppState {
             add_item(CMD_THEME_MINT, "主题：深色薄荷", pal.id == "mint");
             add_item(CMD_THEME_CLOUD, "主题：云雾浅色", pal.id == "cloud");
             add_item(CMD_THEME_FROST, "主题：冰雾磨砂", pal.id == "frost");
+
+            // 自定义任务栏文字 / 低电 / 充电配色子菜单
+            if let Ok(color_menu) = CreatePopupMenu() {
+                let txt_c = self.settings.taskbar_text_color.as_str();
+                let low_c = self.settings.low_battery_color.as_str();
+                let chg_c = self.settings.charging_color.as_str();
+                for (id, checked, label) in [
+                    (CMD_COLOR_TXT_AUTO, txt_c.is_empty(), "任务栏文字：跟随系统（默认）"),
+                    (CMD_COLOR_TXT_WHITE, txt_c.eq_ignore_ascii_case("#FFFFFF"), "任务栏文字：纯白 #FFFFFF"),
+                    (CMD_COLOR_TXT_DARK, txt_c.eq_ignore_ascii_case("#181C24"), "任务栏文字：深炭 #181C24"),
+                    (CMD_COLOR_TXT_MINT, txt_c.eq_ignore_ascii_case("#6EE7B7"), "任务栏文字：薄荷 #6EE7B7"),
+                    (CMD_COLOR_TXT_AMBER, txt_c.eq_ignore_ascii_case("#FBBF24"), "任务栏文字：琥珀 #FBBF24"),
+                ] {
+                    let w = wide(label);
+                    let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
+                    let _ = AppendMenuW(color_menu, flags, id, PCWSTR(w.as_ptr()));
+                }
+                let _ = AppendMenuW(color_menu, MF_SEPARATOR, 0, None);
+                for (id, checked, label) in [
+                    (CMD_COLOR_LOW_DEFAULT, low_c.is_empty(), "低电告警色：跟随主题（默认）"),
+                    (CMD_COLOR_LOW_ORANGE, low_c.eq_ignore_ascii_case("#FB923C"), "低电告警色：亮橙 #FB923C"),
+                    (CMD_COLOR_LOW_PINK, low_c.eq_ignore_ascii_case("#F472B6"), "低电告警色：洋红 #F472B6"),
+                ] {
+                    let w = wide(label);
+                    let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
+                    let _ = AppendMenuW(color_menu, flags, id, PCWSTR(w.as_ptr()));
+                }
+                let _ = AppendMenuW(color_menu, MF_SEPARATOR, 0, None);
+                for (id, checked, label) in [
+                    (CMD_COLOR_CHG_DEFAULT, chg_c.is_empty(), "充电强调色：跟随主题（默认）"),
+                    (CMD_COLOR_CHG_GREEN, chg_c.eq_ignore_ascii_case("#34D399"), "充电强调色：翡翠绿 #34D399"),
+                    (CMD_COLOR_CHG_VIOLET, chg_c.eq_ignore_ascii_case("#A78BFA"), "充电强调色：紫罗兰 #A78BFA"),
+                ] {
+                    let w = wide(label);
+                    let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
+                    let _ = AppendMenuW(color_menu, flags, id, PCWSTR(w.as_ptr()));
+                }
+                let title = wide("配色微调（文字 / 告警色）");
+                let _ = AppendMenuW(menu, MF_POPUP, color_menu.0 as usize, PCWSTR(title.as_ptr()));
+            }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 
             add_item(CMD_TOGGLE_MULTI_TRAY, "多设备独立托盘图标", self.settings.multi_tray);
+            add_item(
+                CMD_TOGGLE_FULLSCREEN_HIDE,
+                "全屏游戏/视频自动隐藏悬浮窗",
+                self.settings.fullscreen_auto_hide,
+            );
+            add_item(
+                CMD_TOGGLE_CLICK_THROUGH,
+                "悬浮窗鼠标穿透（托盘右键恢复）",
+                self.settings.click_through,
+            );
             add_item(
                 CMD_TOGGLE_SAFE_MODE,
                 "安全模式（仅只读，不发厂商帧）",
                 self.settings.safe_mode,
             );
             add_item(CMD_TOGGLE_AUTOSTART, "开机自启动", self.settings.auto_start);
+            add_item(
+                CMD_TOGGLE_AUTO_UPDATE,
+                "启动时静默检查更新",
+                self.settings.auto_update,
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             add_item(CMD_EXPORT_DIAG, "导出设备诊断报告…", false);
             add_item(CMD_CHECK_UPDATE, "检查更新（GitHub）…", false);
@@ -1321,6 +1705,42 @@ impl AppState {
             FLY_ACT_THEME_FROST => self.handle_command(self_ptr, CMD_THEME_FROST),
             FLY_ACT_SWITCH_DOCK => self.handle_command(self_ptr, CMD_MODE_DOCK),
             FLY_ACT_EXIT => self.handle_command(self_ptr, CMD_EXIT),
+            FLY_ACT_DPI_800 => {
+                self.last_dpi = Some(800);
+                self.sync_flyout_window();
+                self.handle_command(self_ptr, CMD_DPI_800);
+            }
+            FLY_ACT_DPI_1600 => {
+                self.last_dpi = Some(1600);
+                self.sync_flyout_window();
+                self.handle_command(self_ptr, CMD_DPI_1600);
+            }
+            FLY_ACT_DPI_2400 => {
+                self.last_dpi = Some(2400);
+                self.sync_flyout_window();
+                self.handle_command(self_ptr, CMD_DPI_2400);
+            }
+            FLY_ACT_DPI_3200 => {
+                self.last_dpi = Some(3200);
+                self.sync_flyout_window();
+                self.handle_command(self_ptr, CMD_DPI_3200);
+            }
+            FLY_ACT_AUDIO_VOL_DOWN => {
+                self.handle_command(self_ptr, CMD_AUDIO_VOL_DOWN);
+                self.sync_flyout_window();
+            }
+            FLY_ACT_AUDIO_VOL_UP => {
+                self.handle_command(self_ptr, CMD_AUDIO_VOL_UP);
+                self.sync_flyout_window();
+            }
+            FLY_ACT_AUDIO_MUTE => {
+                self.handle_command(self_ptr, CMD_AUDIO_MUTE_OUT);
+                self.sync_flyout_window();
+            }
+            FLY_ACT_AUDIO_MIC_MUTE => {
+                self.handle_command(self_ptr, CMD_AUDIO_MUTE_MIC);
+                self.sync_flyout_window();
+            }
             _ => {}
         }
     }
@@ -1555,6 +1975,64 @@ impl AppState {
                 self.save_settings();
                 self.redraw_surface(self_ptr);
             }
+            CMD_MON_PRIMARY | CMD_MON_ALL | CMD_MON_SECONDARY => {
+                let target_mode = match cmd {
+                    CMD_MON_ALL => TaskbarMonitorMode::All,
+                    CMD_MON_SECONDARY => TaskbarMonitorMode::Secondary,
+                    _ => TaskbarMonitorMode::Primary,
+                };
+                self.settings.set_taskbar_monitor_mode(target_mode);
+                self.destroy_surface();
+                self.save_settings();
+                self.redraw_surface(self_ptr);
+            }
+            CMD_COLOR_TXT_AUTO | CMD_COLOR_TXT_WHITE | CMD_COLOR_TXT_DARK | CMD_COLOR_TXT_MINT
+            | CMD_COLOR_TXT_AMBER => {
+                self.settings.taskbar_text_color = match cmd {
+                    CMD_COLOR_TXT_WHITE => "#FFFFFF".into(),
+                    CMD_COLOR_TXT_DARK => "#181C24".into(),
+                    CMD_COLOR_TXT_MINT => "#6EE7B7".into(),
+                    CMD_COLOR_TXT_AMBER => "#FBBF24".into(),
+                    _ => String::new(),
+                };
+                self.save_settings();
+                self.redraw_surface(self_ptr);
+            }
+            CMD_COLOR_LOW_DEFAULT | CMD_COLOR_LOW_ORANGE | CMD_COLOR_LOW_PINK => {
+                self.settings.low_battery_color = match cmd {
+                    CMD_COLOR_LOW_ORANGE => "#FB923C".into(),
+                    CMD_COLOR_LOW_PINK => "#F472B6".into(),
+                    _ => String::new(),
+                };
+                self.save_settings();
+                self.update_trays();
+                self.redraw_surface(self_ptr);
+            }
+            CMD_COLOR_CHG_DEFAULT | CMD_COLOR_CHG_GREEN | CMD_COLOR_CHG_VIOLET => {
+                self.settings.charging_color = match cmd {
+                    CMD_COLOR_CHG_GREEN => "#34D399".into(),
+                    CMD_COLOR_CHG_VIOLET => "#A78BFA".into(),
+                    _ => String::new(),
+                };
+                self.save_settings();
+                self.update_trays();
+                self.redraw_surface(self_ptr);
+            }
+            CMD_TOGGLE_FULLSCREEN_HIDE => {
+                self.settings.fullscreen_auto_hide = !self.settings.fullscreen_auto_hide;
+                self.temp_hidden = false;
+                self.save_settings();
+                self.redraw_surface(self_ptr);
+            }
+            CMD_TOGGLE_CLICK_THROUGH => {
+                self.settings.click_through = !self.settings.click_through;
+                self.save_settings();
+                self.redraw_surface(self_ptr);
+            }
+            CMD_TOGGLE_AUTO_UPDATE => {
+                self.settings.auto_update = !self.settings.auto_update;
+                self.save_settings();
+            }
             CMD_THEME_DUSK => {
                 self.settings.theme_id = "dusk".into();
                 self.save_settings();
@@ -1703,39 +2181,55 @@ impl AppState {
                 self.save_status = "正在检查 GitHub 最新版本…".into();
                 self.sync_settings_window();
                 thread::spawn(move || {
-                    let payload = match mousedock_hal::updater::check_latest_release(env!(
-                        "CARGO_PKG_VERSION"
-                    )) {
-                        Ok(res) if res.has_update => BgToastPayload {
-                            title: format!("发现新版本 {}", res.latest_tag),
-                            body: format!(
-                                "当前版本：v{}\n最新版本：{}\n\n是否立即打开 GitHub 发布页下载？",
-                                res.current_version, res.latest_tag
-                            ),
-                            warning: false,
-                            open_url: Some(res.release_url),
-                        },
-                        Ok(res) => BgToastPayload {
-                            title: "已是最新版本".into(),
-                            body: format!("当前 v{} 已与远端 {} 一致。", res.current_version, res.latest_tag),
-                            warning: false,
-                            open_url: None,
-                        },
-                        Err(err) => BgToastPayload {
-                            title: "检查更新失败".into(),
-                            body: err,
-                            warning: true,
-                            open_url: None,
-                        },
-                    };
-                    let boxed = Box::into_raw(Box::new(payload));
-                    unsafe {
-                        let _ = PostMessageW(
-                            HWND(host_raw as *mut _),
-                            WM_BG_TOAST,
-                            WPARAM(0),
-                            LPARAM(boxed as isize),
-                        );
+                    match mousedock_hal::updater::check_latest_release(env!("CARGO_PKG_VERSION")) {
+                        Ok(res) if res.has_update => {
+                            let boxed = Box::into_raw(Box::new(res));
+                            unsafe {
+                                let _ = PostMessageW(
+                                    HWND(host_raw as *mut _),
+                                    WM_UPDATE_PROMPT,
+                                    WPARAM(0),
+                                    LPARAM(boxed as isize),
+                                );
+                            }
+                        }
+                        Ok(res) => {
+                            let payload = BgToastPayload {
+                                title: "已是最新版本".into(),
+                                body: format!(
+                                    "当前 v{} 已与远端 {} 一致。",
+                                    res.current_version, res.latest_tag
+                                ),
+                                warning: false,
+                                open_url: None,
+                            };
+                            let boxed = Box::into_raw(Box::new(payload));
+                            unsafe {
+                                let _ = PostMessageW(
+                                    HWND(host_raw as *mut _),
+                                    WM_BG_TOAST,
+                                    WPARAM(0),
+                                    LPARAM(boxed as isize),
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            let payload = BgToastPayload {
+                                title: "检查更新失败".into(),
+                                body: err,
+                                warning: true,
+                                open_url: None,
+                            };
+                            let boxed = Box::into_raw(Box::new(payload));
+                            unsafe {
+                                let _ = PostMessageW(
+                                    HWND(host_raw as *mut _),
+                                    WM_BG_TOAST,
+                                    WPARAM(0),
+                                    LPARAM(boxed as isize),
+                                );
+                            }
+                        }
                     }
                 });
             }
@@ -1919,12 +2413,17 @@ pub fn run(store: SettingsStore) -> Result<(), String> {
         hinstance,
         store,
         settings,
-        renderer,
+        renderer: Some(renderer),
         host_hwnd,
         surface_hwnd: None,
+        secondary_surfaces: Vec::new(),
         surface_is_taskbar_child: false,
         surface_taskbar_parent: None,
         attach_denied_bar: None,
+        temp_hidden: false,
+        taskbar_stable_ticks: 0,
+        taskbar_timer_slow: false,
+        last_dpi: None,
         win_event_hooks,
         settings_hwnd: None,
         flyout_hwnd: None,
@@ -1965,7 +2464,10 @@ pub fn run(store: SettingsStore) -> Result<(), String> {
         SetWindowLongPtrW(host_hwnd, GWLP_USERDATA, state_ptr as isize);
         (*state_ptr).update_trays();
         (*state_ptr).redraw_surface(state_ptr);
-        SetTimer(host_hwnd, TIMER_TASKBAR_ORDER, 250, None);
+        SetTimer(host_hwnd, TIMER_TASKBAR_ORDER, 400, None);
+        if (*state_ptr).settings.auto_update {
+            SetTimer(host_hwnd, TIMER_AUTO_UPDATE, 8_000, None);
+        }
     }
 
     let host_raw = host_hwnd.0 as isize;
@@ -2161,6 +2663,127 @@ unsafe extern "system" fn host_wnd_proc(
                 state.step_capsule_animation(ptr);
                 return LRESULT(0);
             }
+            WM_UPDATE_PROMPT => {
+                let raw_ptr = lparam.0 as *mut mousedock_hal::updater::UpdateCheckResult;
+                if !raw_ptr.is_null() {
+                    let res = *Box::from_raw(raw_ptr);
+                    state.save_status = format!("发现新版本 {}", res.latest_tag);
+                    state.sync_settings_window();
+                    let can_auto = res.download_url.is_some();
+                    let title = wide(&format!("发现新版本 {}", res.latest_tag));
+                    let body_txt = if can_auto {
+                        format!(
+                            "当前版本：v{}\n最新版本：{}\n\n是否立即下载（含 SHA-256 完整性校验）并自动替换重启？",
+                            res.current_version, res.latest_tag
+                        )
+                    } else {
+                        format!(
+                            "当前版本：v{}\n最新版本：{}\n\n是否立即打开 GitHub 发布页下载？",
+                            res.current_version, res.latest_tag
+                        )
+                    };
+                    let body = wide(&body_txt);
+                    let ans = MessageBoxW(
+                        state.settings_hwnd.unwrap_or(state.host_hwnd),
+                        PCWSTR(body.as_ptr()),
+                        PCWSTR(title.as_ptr()),
+                        MB_YESNO | MB_ICONINFORMATION,
+                    );
+                    if ans == IDYES {
+                        if can_auto {
+                            let host_raw = state.host_hwnd.0 as isize;
+                            state.save_status = "正在下载并校验更新包…".into();
+                            state.sync_settings_window();
+                            state.send_balloon(
+                                "正在下载更新",
+                                &format!("正在下载并校验 {}，完成后将自动重启。", res.latest_tag),
+                                false,
+                            );
+                            thread::spawn(move || {
+                                match mousedock_hal::updater::download_and_stage_update(&res)
+                                    .and_then(|staged| {
+                                        mousedock_hal::updater::launch_self_replace(&staged)
+                                    }) {
+                                    Ok(()) => unsafe {
+                                        let _ = PostMessageW(
+                                            HWND(host_raw as *mut _),
+                                            WM_SELF_UPDATE_EXIT,
+                                            WPARAM(0),
+                                            LPARAM(0),
+                                        );
+                                    },
+                                    Err(err) => {
+                                        let payload = BgToastPayload {
+                                            title: "自动更新失败".into(),
+                                            body: err,
+                                            warning: true,
+                                            open_url: Some(res.release_url),
+                                        };
+                                        let boxed = Box::into_raw(Box::new(payload));
+                                        unsafe {
+                                            let _ = PostMessageW(
+                                                HWND(host_raw as *mut _),
+                                                WM_BG_TOAST,
+                                                WPARAM(0),
+                                                LPARAM(boxed as isize),
+                                            );
+                                        }
+                                    }
+                                }
+                            });
+                        } else {
+                            let op = wide("open");
+                            let u = wide(&res.release_url);
+                            let _ = ShellExecuteW(
+                                None,
+                                PCWSTR(op.as_ptr()),
+                                PCWSTR(u.as_ptr()),
+                                PCWSTR::null(),
+                                PCWSTR::null(),
+                                SW_SHOWNORMAL,
+                            );
+                        }
+                    }
+                }
+                return LRESULT(0);
+            }
+            WM_SELF_UPDATE_EXIT => {
+                state.handle_command(ptr, CMD_EXIT);
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == TIMER_AUTO_UPDATE => {
+                let _ = KillTimer(hwnd, TIMER_AUTO_UPDATE);
+                if state.settings.auto_update {
+                    let host_raw = state.host_hwnd.0 as isize;
+                    thread::spawn(move || {
+                        if let Ok(res) =
+                            mousedock_hal::updater::check_latest_release(env!("CARGO_PKG_VERSION"))
+                        {
+                            if res.has_update {
+                                let payload = BgToastPayload {
+                                    title: format!("发现新版本 {}", res.latest_tag),
+                                    body: format!(
+                                        "当前 v{} 可升级至 {}，右键点击“检查更新”即可一键自动更新。",
+                                        res.current_version, res.latest_tag
+                                    ),
+                                    warning: false,
+                                    open_url: None,
+                                };
+                                let boxed = Box::into_raw(Box::new(payload));
+                                unsafe {
+                                    let _ = PostMessageW(
+                                        HWND(host_raw as *mut _),
+                                        WM_BG_TOAST,
+                                        WPARAM(0),
+                                        LPARAM(boxed as isize),
+                                    );
+                                }
+                            }
+                        }
+                    });
+                }
+                return LRESULT(0);
+            }
             WM_TIMER if wparam.0 == TIMER_IDLE_TRIM => {
                 let _ = KillTimer(hwnd, TIMER_IDLE_TRIM);
                 if state.settings_hwnd.is_none()
@@ -2168,6 +2791,8 @@ unsafe extern "system" fn host_wnd_proc(
                     && !state.menu_open
                     && !state.anim_timer_running
                 {
+                    // 静置先释放 D2D/DWrite 渲染上下文，再修剪物理工作集，大幅压低稳态内存
+                    state.renderer = None;
                     trim_working_set_now();
                 }
                 return LRESULT(0);
@@ -2340,7 +2965,7 @@ unsafe extern "system" fn surface_wnd_proc(
                     if was_dragging {
                         state.save_settings();
                     } else {
-                        state.toggle_flyout(ptr);
+                        state.toggle_flyout(ptr, Some(hwnd));
                     }
                     return LRESULT(0);
                 }
@@ -2348,16 +2973,18 @@ unsafe extern "system" fn surface_wnd_proc(
             WM_LBUTTONDOWN => {
                 let mode = state.settings.resolved_surface_mode();
                 if mode == SurfaceMode::Taskbar {
-                    let mut cur = POINT::default();
-                    let mut wr = RECT::default();
-                    if GetCursorPos(&mut cur).is_ok() && GetWindowRect(hwnd, &mut wr).is_ok() {
-                        state.tb_drag_start_cursor_x = cur.x;
-                        state.tb_drag_start_win_x = wr.left;
+                    if state.surface_hwnd == Some(hwnd) {
+                        let mut cur = POINT::default();
+                        let mut wr = RECT::default();
+                        if GetCursorPos(&mut cur).is_ok() && GetWindowRect(hwnd, &mut wr).is_ok() {
+                            state.tb_drag_start_cursor_x = cur.x;
+                            state.tb_drag_start_win_x = wr.left;
+                        }
+                        state.tb_dragging = false;
+                        state.taskbar_pressed = true;
+                        SetCapture(hwnd);
+                        state.ensure_anim_timer();
                     }
-                    state.tb_dragging = false;
-                    state.taskbar_pressed = true;
-                    SetCapture(hwnd);
-                    state.ensure_anim_timer();
                     return LRESULT(0);
                 }
                 if mode == SurfaceMode::Dock {

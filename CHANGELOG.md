@@ -1,5 +1,26 @@
 # Changelog
 
+## v2.0.0-alpha.5 (2026-12-19)
+
+### Highlights
+
+- **Idle D2D/DWrite Context Release, Adaptive Polling & Auto-Hide Taskbar Awareness**:
+  - Lazily recreates the software D2D/DWrite renderer and releases it on 12s idle before trimming working set, slashing live idle footprint to **4.62 MB WorkingSet / 5.97 MB Private** with **0.00 ms (0%) idle CPU**.
+  - Taskbar guard timer backs off to 4s when settled (relying on `SetWinEventHook` for instant Z-order recovery) and UIA layout cache extends to 10s; automatically hides capsules when Windows auto-hide taskbar slides out.
+- **In-App One-Click Auto-Update with SHA-256 Verification**:
+  - Added zero-dependency pure-Rust FIPS 180-4 SHA-256 verification against release `SHA256SUMS.txt` plus windowless self-replace & relaunch via WinHTTP, and non-intrusive silent startup update check (`AutoUpdate`).
+- **Flyout Inline DPI & WASAPI Audio/Mic Quick Controls**:
+  - Embedded 1-click mouse DPI presets (`800 / 1600 / 2400 / 3200`) and live Win32 WASAPI volume (`- / Mute / +`) + microphone mute controls directly into the left-click Flyout panel (zero extra idle RAM).
+- **Fullscreen Auto-Hide & Floating Click-Through**:
+  - Uses `SHQueryUserNotificationState` to temporarily hide Dock/Mini/Edge overlays during fullscreen games/video, and wires `WS_EX_TRANSPARENT` click-through toggle into the context menu.
+- **Dual-Mode Connection Deduplication**:
+  - Collapses duplicate entries when the same peripheral is connected over multiple transports simultaneously (e.g. USB wired charging + 2.4G dongle, or 2.4G + Bluetooth), preferring fresh/charging/wired state while preserving same-transport physical siblings.
+- **Multi-Monitor Taskbar Support (`Shell_SecondaryTrayWnd`)**:
+  - Added `TaskbarMonitorMode` (`Primary`, `All`, `Secondary` with safe single-monitor fallback) syncing capsules across secondary taskbars with per-monitor Flyout placement.
+- **Custom Text/Alert Colors & TWS Per-Bud Battery Model**:
+  - Added customizable `TaskbarTextColor`, `LowBatteryColor`, and `ChargingColor` (`#RRGGBB` + quick presets menu), plus `TwsBattery` (Left / Right / Case) model and UI formatting.
+- Verified **48/48** unit tests passing (`cargo test --offline`, 0 warnings) and **987 KB (0.96 MB)** locked single-file binary.
+
 ## v2.0.0-alpha.4 (2026-12-19)
 
 ### Highlights

@@ -106,6 +106,9 @@ pub fn scan_all_devices_with_cache(
         }
     }
 
+    // 5) 双模连接去重（如插 USB 线充 + 2.4G 接收器同时在线时自动折叠为单卡，优先保留实时/有线/充电）
+    let mut devices = mousedock_core::deduplicate_dual_mode_devices(devices);
+
     devices.sort_by(|a, b| {
         (b.level.is_some() || !b.battery_band.is_empty())
             .cmp(&(a.level.is_some() || !a.battery_band.is_empty()))

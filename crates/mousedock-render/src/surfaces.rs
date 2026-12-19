@@ -28,6 +28,7 @@ pub struct SurfaceRenderOptions {
     pub taskbar_anim: TaskbarAnimState,
     pub continuous_ring: bool,
     pub taskbar_light_theme: bool,
+    pub taskbar_text_color: Option<Color>,
     pub taskbar_size_percent: f32,
     pub always_on_top: bool,
 }
@@ -209,11 +210,13 @@ fn render_taskbar(
     opts: SurfaceRenderOptions,
 ) -> windows::core::Result<DibSurface> {
     let s = opts.scale * (opts.taskbar_size_percent.clamp(50.0, 150.0) / 100.0);
-    let fg = if opts.taskbar_light_theme {
-        Color::rgb(22, 26, 34)
-    } else {
-        Color::rgb(244, 246, 250)
-    };
+    let fg = opts.taskbar_text_color.unwrap_or_else(|| {
+        if opts.taskbar_light_theme {
+            Color::rgb(22, 26, 34)
+        } else {
+            Color::rgb(244, 246, 250)
+        }
+    });
     let anim = opts.taskbar_anim;
     let hover_t = anim.hover_t.clamp(0.0, 1.0);
     let press_t = anim.press_t.clamp(0.0, 1.0);
@@ -742,7 +745,11 @@ fn render_dock(
                     TextAlign::Left,
                     palette.text_primary,
                 );
-                let status = if !dev.connected {
+                let status_owned;
+                let status = if let Some(tws) = dev.tws_summary() {
+                    status_owned = tws;
+                    status_owned.as_str()
+                } else if !dev.connected {
                     "待机"
                 } else if dev.stale {
                     "已过期 · 上次读数待刷新"

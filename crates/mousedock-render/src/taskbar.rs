@@ -4,10 +4,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use mousedock_core::TaskbarAnchor;
+use mousedock_core::{TaskbarAnchor, TaskbarMonitorMode};
 use windows::core::{PCWSTR, VARIANT};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_MULTITHREADED,
@@ -17,7 +19,8 @@ use windows::Win32::UI::Accessibility::{
     UIA_ControlTypePropertyId,
 };
 use windows::Win32::UI::Shell::{
-    SHAppBarMessage, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETTASKBARPOS, APPBARDATA,
+    SHAppBarMessage, SHQueryUserNotificationState, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETSTATE,
+    ABM_GETTASKBARPOS, ABS_AUTOHIDE, APPBARDATA, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow, GetParent, GetWindow,
@@ -124,7 +127,7 @@ fn get_cached_or_refresh_icons(bar_hwnd: HWND, bar_rect: RECT, tray_rect: Option
         if let Some(c) = *guard {
             if c.bar_hwnd == bar_hwnd.0 as isize && c.bar_rect == bar_rect {
                 cached_rect = c.icons_rect;
-                if c.updated_at.elapsed() < Duration::from_secs(2) {
+                if c.updated_at.elapsed() < Duration::from_secs(10) {
                     need_refresh = false;
                 }
             }
@@ -354,6 +357,143 @@ pub fn query_taskbar() -> Option<TaskbarGeometry> {
             icons_rect,
             edge,
         })
+    }
+}
+
+/// 检测系统是否开启了“自动隐藏任务栏”。
+pub fn is_taskbar_auto_hidden() -> bool {
+    unsafe {
+        let mut abd = APPBARDATA {
+            cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            ..Default::default()
+        };
+        (SHAppBarMessage(ABM_GETSTATE, &mut abd) & (ABS_AUTOHIDE as usize)) != 0
+    }
+}
+
+/// 判断目标任务栏在开启自动隐藏时当前是否已缩进屏幕边缘外（隐藏状态）。
+pub fn is_taskbar_currently_slid_out(geo: &TaskbarGeometry) -> bool {
+    if !is_taskbar_auto_hidden() {
+        return false;
+    }
+    unsafe {
+        if !IsWindowVisible(geo.hwnd).as_bool() {
+            return true;
+        }
+        let mon = MonitorFromWindow(geo.hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return false;
+        }
+        let mr = mi.rcMonitor;
+        let br = geo.bar_rect;
+        let visible_h = (br.bottom.min(mr.bottom) - br.top.max(mr.top)).max(0);
+        let visible_w = (br.right.min(mr.right) - br.left.max(mr.left)).max(0);
+        match geo.edge {
+            TaskbarEdge::Bottom | TaskbarEdge::Top => visible_h <= 8,
+            TaskbarEdge::Left | TaskbarEdge::Right => visible_w <= 8,
+        }
+    }
+}
+
+/// 通过系统原生 `SHQueryUserNotificationState` 检测全屏游戏 / 全屏视频免打扰状态。
+pub fn is_fullscreen_busy() -> bool {
+    unsafe {
+        SHQueryUserNotificationState()
+            .map(|st| st == QUNS_BUSY || st == QUNS_RUNNING_D3D_FULL_SCREEN)
+            .unwrap_or(false)
+    }
+}
+
+/// 枚举全部副显示器任务栏（`Shell_SecondaryTrayWnd`），支持多屏独立停靠显示。
+pub fn query_secondary_taskbars() -> Vec<TaskbarGeometry> {
+    let mut out = Vec::new();
+    let cls = wide("Shell_SecondaryTrayWnd");
+    unsafe {
+        let mut prev = HWND::default();
+        for _ in 0..16 {
+            let Ok(hwnd) = FindWindowExW(HWND::default(), prev, PCWSTR(cls.as_ptr()), None) else {
+                break;
+            };
+            if hwnd.0.is_null() {
+                break;
+            }
+            prev = hwnd;
+            if !IsWindowVisible(hwnd).as_bool() {
+                continue;
+            }
+            let mut bar_rect = RECT::default();
+            if GetWindowRect(hwnd, &mut bar_rect).is_err() {
+                continue;
+            }
+            if bar_rect.right <= bar_rect.left || bar_rect.bottom <= bar_rect.top {
+                continue;
+            }
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let edge = if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                let mr = mi.rcMonitor;
+                if (bar_rect.bottom - bar_rect.top) > (bar_rect.right - bar_rect.left) {
+                    if (bar_rect.left - mr.left).abs() < (mr.right - bar_rect.right).abs() {
+                        TaskbarEdge::Left
+                    } else {
+                        TaskbarEdge::Right
+                    }
+                } else if (bar_rect.top - mr.top).abs() < (mr.bottom - bar_rect.bottom).abs() {
+                    TaskbarEdge::Top
+                } else {
+                    TaskbarEdge::Bottom
+                }
+            } else {
+                TaskbarEdge::Bottom
+            };
+            // 副任务栏通常没有完整 TrayNotifyWnd，留出右侧时钟区安全边距
+            let clock_cls = wide("ClockButton");
+            let tray_rect = FindWindowExW(hwnd, HWND::default(), PCWSTR(clock_cls.as_ptr()), None)
+                .ok()
+                .and_then(|ch| {
+                    let mut r = RECT::default();
+                    GetWindowRect(ch, &mut r).ok().map(|()| r)
+                })
+                .filter(|r| r.right > r.left);
+            out.push(TaskbarGeometry {
+                hwnd,
+                bar_rect,
+                tray_rect,
+                icons_rect: None,
+                edge,
+            });
+        }
+    }
+    out
+}
+
+/// 按多显示器策略返回目标任务栏列表（选 `Secondary` 但单屏无副任务栏时安全回退主任务栏）。
+pub fn query_all_taskbars(mode: TaskbarMonitorMode) -> Vec<TaskbarGeometry> {
+    match mode {
+        TaskbarMonitorMode::Primary => query_taskbar().into_iter().collect(),
+        TaskbarMonitorMode::All => {
+            let mut list = Vec::new();
+            if let Some(primary) = query_taskbar() {
+                list.push(primary);
+            }
+            list.extend(query_secondary_taskbars());
+            list
+        }
+        TaskbarMonitorMode::Secondary => {
+            let sec = query_secondary_taskbars();
+            if sec.is_empty() {
+                query_taskbar().into_iter().collect()
+            } else {
+                sec
+            }
+        }
     }
 }
 

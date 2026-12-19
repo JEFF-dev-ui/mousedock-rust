@@ -83,6 +83,7 @@ pub fn scan_xinput_controllers() -> Vec<DeviceInfo> {
                 hidden: false,
                 recognition_enabled: true,
                 dpi: None,
+                tws_battery: None,
                 note: "XInput 系统电量档位（非精确百分比）".into(),
                 diagnostic: format!("slot={slot} type={} level={}", info.battery_type, info.battery_level),
             });

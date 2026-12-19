@@ -48,6 +48,14 @@ pub const FLY_ACT_THEME_CLOUD: usize = 9;
 pub const FLY_ACT_THEME_FROST: usize = 10;
 pub const FLY_ACT_SWITCH_DOCK: usize = 11;
 pub const FLY_ACT_EXIT: usize = 12;
+pub const FLY_ACT_DPI_800: usize = 201;
+pub const FLY_ACT_DPI_1600: usize = 202;
+pub const FLY_ACT_DPI_2400: usize = 203;
+pub const FLY_ACT_DPI_3200: usize = 204;
+pub const FLY_ACT_AUDIO_VOL_DOWN: usize = 210;
+pub const FLY_ACT_AUDIO_VOL_UP: usize = 211;
+pub const FLY_ACT_AUDIO_MUTE: usize = 212;
+pub const FLY_ACT_AUDIO_MIC_MUTE: usize = 213;
 
 fn wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -58,6 +66,14 @@ fn encode_action(act: FlyoutAction) -> Option<usize> {
         FlyoutAction::Refresh => Some(FLY_ACT_REFRESH),
         FlyoutAction::OpenSettings | FlyoutAction::DeviceRow(_) => Some(FLY_ACT_SETTINGS),
         FlyoutAction::OpenMoreMenu => Some(FLY_ACT_MORE_MENU),
+        FlyoutAction::SetDpi(800) => Some(FLY_ACT_DPI_800),
+        FlyoutAction::SetDpi(1600) => Some(FLY_ACT_DPI_1600),
+        FlyoutAction::SetDpi(2400) => Some(FLY_ACT_DPI_2400),
+        FlyoutAction::SetDpi(_) => Some(FLY_ACT_DPI_3200),
+        FlyoutAction::AudioVolDown => Some(FLY_ACT_AUDIO_VOL_DOWN),
+        FlyoutAction::AudioVolUp => Some(FLY_ACT_AUDIO_VOL_UP),
+        FlyoutAction::AudioToggleMute => Some(FLY_ACT_AUDIO_MUTE),
+        FlyoutAction::AudioToggleMicMute => Some(FLY_ACT_AUDIO_MIC_MUTE),
         FlyoutAction::StyleCapsule => Some(FLY_ACT_STYLE_CAPSULE),
         FlyoutAction::StyleRing => Some(FLY_ACT_STYLE_RING),
         FlyoutAction::StyleCard => Some(FLY_ACT_STYLE_CARD),
@@ -93,6 +109,10 @@ fn should_close_after(act: FlyoutAction) -> bool {
 pub struct FlyoutSnapshot {
     pub settings: AppSettings,
     pub devices: Vec<DeviceInfo>,
+    pub current_dpi: Option<u32>,
+    pub audio_volume: Option<u8>,
+    pub audio_muted: bool,
+    pub mic_muted: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -131,7 +151,10 @@ impl FlyoutState {
     }
 
     fn rebuild_dib(&mut self) {
-        let palette = ThemePalette::by_id(&self.snap.settings.theme_id);
+        let palette = ThemePalette::by_id(&self.snap.settings.theme_id).with_custom_colors(
+            &self.snap.settings.low_battery_color,
+            &self.snap.settings.charging_color,
+        );
         let visible: Vec<&DeviceInfo> = self
             .snap
             .devices
@@ -146,6 +169,10 @@ impl FlyoutState {
             taskbar_bg_opacity: self.snap.settings.taskbar_bg_opacity,
             hovered: self.hovered,
             charge_phase: self.charge_phase,
+            current_dpi: self.snap.current_dpi,
+            audio_volume: self.snap.audio_volume,
+            audio_muted: self.snap.audio_muted,
+            mic_muted: self.snap.mic_muted,
         };
         if let Ok((dib, hits)) = render_flyout(&self.renderer, &visible, &palette, opts) {
             let aw = self.anchor_rect.right - self.anchor_rect.left;

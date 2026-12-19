@@ -1,5 +1,5 @@
 use mousedock_core::theme::Color;
-use mousedock_core::{DeviceInfo, TaskbarAnchor, TaskbarStyle, ThemePalette};
+use mousedock_core::{DeviceInfo, DeviceKind, TaskbarAnchor, TaskbarStyle, ThemePalette};
 
 use crate::d2d::{DibSurface, SoftwareRenderer, TextAlign, TextWeight};
 use crate::glyphs::draw_filled_battery_glyph;
@@ -9,6 +9,11 @@ pub enum FlyoutAction {
     Refresh,
     OpenSettings,
     OpenMoreMenu,
+    SetDpi(u16),
+    AudioVolDown,
+    AudioVolUp,
+    AudioToggleMute,
+    AudioToggleMicMute,
     StyleCapsule,
     StyleRing,
     StyleCard,
@@ -44,6 +49,14 @@ pub struct FlyoutRenderOptions {
     pub taskbar_bg_opacity: u8,
     pub hovered: Option<FlyoutAction>,
     pub charge_phase: f32,
+    pub current_dpi: Option<u32>,
+    pub audio_volume: Option<u8>,
+    pub audio_muted: bool,
+    pub mic_muted: Option<bool>,
+}
+
+fn has_mouse_device(devices: &[&DeviceInfo]) -> bool {
+    devices.iter().any(|d| d.kind == DeviceKind::Mouse)
 }
 
 pub fn compute_flyout_size(devices: &[&DeviceInfo], scale: f32) -> (i32, i32) {
@@ -53,9 +66,11 @@ pub fn compute_flyout_size(devices: &[&DeviceInfo], scale: f32) -> (i32, i32) {
     } else {
         shown as f32 * 64.0
     };
-    // 顶部栏 42 + 列表 + 分隔线 10 + 底部四行控制栏 136 + 边距 12
+    // 快捷外设操作栏：有鼠标时显示 DPI + 音频两行 (62)，否则显示音频一行 (32)
+    let quick_h = if has_mouse_device(devices) { 64.0 } else { 34.0 };
+    // 顶部栏 42 + 列表 + 快捷操作区 + 分隔线 10 + 底部四行控制栏 136 + 边距 12
     let w = 312.0;
-    let h = 42.0 + rows_h + 10.0 + 136.0 + 12.0;
+    let h = 42.0 + rows_h + quick_h + 10.0 + 136.0 + 12.0;
     ((w * scale).round() as i32, (h * scale).round() as i32)
 }
 
@@ -305,7 +320,13 @@ pub fn render_flyout(
                     TextAlign::Left,
                     palette.text_primary.with_alpha(val_alpha),
                 );
-                let sub = if dev.charging {
+                let sub = if let Some(tws) = dev.tws_summary() {
+                    if dev.charging {
+                        format!("{tws} · 充电中")
+                    } else {
+                        tws
+                    }
+                } else if dev.charging {
                     format!("{} · {} · 充电中", dev.kind.label_zh(), dev.transport)
                 } else if dev.stale {
                     format!("{} · {} · 上次读数", dev.kind.label_zh(), dev.transport)
@@ -356,8 +377,161 @@ pub fn render_flyout(
             }
         }
 
-        // ── 底部快捷控制栏 ──
+        // ── 外设快捷控制区（DPI 快捷切档 + 纯 Win32 WASAPI 音量/麦静音）──
+        let inner_w = wf - pad * 2.0;
+        let gap = 5.0 * s;
+        let chip_h = 24.0 * s;
         let div_y = hf - 146.0 * s;
+        let show_dpi = has_mouse_device(devices);
+        let quick_top = div_y - (if show_dpi { 62.0 } else { 32.0 }) * s;
+
+        let mut cur_y = quick_top;
+        if show_dpi {
+            let lbl_w = 54.0 * s;
+            let dpi_lbl = opts
+                .current_dpi
+                .map(|d| format!("{d}"))
+                .unwrap_or_else(|| "DPI".to_string());
+            c.draw_text(
+                &dpi_lbl,
+                pad,
+                cur_y,
+                lbl_w,
+                chip_h,
+                10.5 * s,
+                TextWeight::SemiBold,
+                TextAlign::Left,
+                palette.text_secondary,
+            );
+            let presets = [800u16, 1600, 2400, 3200];
+            let bw = (inner_w - lbl_w - gap * 3.0) / 4.0;
+            for (i, &val) in presets.iter().enumerate() {
+                let bx = pad + lbl_w + i as f32 * (bw + gap);
+                let act = FlyoutAction::SetDpi(val);
+                let active = opts.current_dpi == Some(val as u32);
+                let hov = opts.hovered == Some(act);
+                let bg = if active {
+                    palette.accent.with_alpha(if palette.is_light { 42 } else { 56 })
+                } else if hov {
+                    card_hover_bg
+                } else {
+                    card_bg
+                };
+                c.fill_round_rect(bx, cur_y, bw, chip_h, 6.5 * s, bg);
+                if active {
+                    c.stroke_round_rect(bx + 0.5, cur_y + 0.5, bw - 1.0, chip_h - 1.0, 6.5 * s, 1.1 * s, palette.accent);
+                }
+                c.draw_text(
+                    &val.to_string(),
+                    bx,
+                    cur_y,
+                    bw,
+                    chip_h,
+                    10.2 * s,
+                    if active { TextWeight::SemiBold } else { TextWeight::Normal },
+                    TextAlign::Center,
+                    palette.text_primary,
+                );
+                hits.push(FlyoutHitZone {
+                    x: bx,
+                    y: cur_y,
+                    w: bw,
+                    h: chip_h,
+                    action: act,
+                });
+            }
+            cur_y += chip_h + 6.0 * s;
+        }
+
+        // 音频与麦克风快捷行：音量 − / 静音(XX%) / +  +  麦克风静音一键切换
+        let vol_lbl_w = 54.0 * s;
+        let vol_txt = match (opts.audio_volume, opts.audio_muted) {
+            (_, true) => "已静音".to_string(),
+            (Some(v), false) => format!("音量 {v}%"),
+            (None, false) => "音频".to_string(),
+        };
+        c.draw_text(
+            &vol_txt,
+            pad,
+            cur_y,
+            vol_lbl_w,
+            chip_h,
+            10.2 * s,
+            TextWeight::Medium,
+            TextAlign::Left,
+            if opts.audio_muted {
+                palette.accent_low
+            } else {
+                palette.text_secondary
+            },
+        );
+        let btn_area_x = pad + vol_lbl_w;
+        let btn_area_w = inner_w - vol_lbl_w;
+        let step_w = 34.0 * s;
+        let mute_w = 54.0 * s;
+        let mic_w = (btn_area_w - step_w * 2.0 - mute_w - gap * 3.0).max(58.0 * s);
+        let audio_btns = [
+            (btn_area_x, step_w, "−", FlyoutAction::AudioVolDown, false),
+            (
+                btn_area_x + step_w + gap,
+                mute_w,
+                if opts.audio_muted { "取消静音" } else { "静音" },
+                FlyoutAction::AudioToggleMute,
+                opts.audio_muted,
+            ),
+            (
+                btn_area_x + step_w + mute_w + gap * 2.0,
+                step_w,
+                "+",
+                FlyoutAction::AudioVolUp,
+                false,
+            ),
+            (
+                btn_area_x + step_w * 2.0 + mute_w + gap * 3.0,
+                mic_w,
+                match opts.mic_muted {
+                    Some(true) => "麦已静音",
+                    Some(false) => "关麦克风",
+                    None => "切麦静音",
+                },
+                FlyoutAction::AudioToggleMicMute,
+                opts.mic_muted == Some(true),
+            ),
+        ];
+        for (bx, bw, label, act, active) in audio_btns {
+            let hov = opts.hovered == Some(act);
+            let bg = if active {
+                palette.accent_low.with_alpha(if palette.is_light { 42 } else { 58 })
+            } else if hov {
+                card_hover_bg
+            } else {
+                card_bg
+            };
+            c.fill_round_rect(bx, cur_y, bw, chip_h, 6.5 * s, bg);
+            if active {
+                c.stroke_round_rect(bx + 0.5, cur_y + 0.5, bw - 1.0, chip_h - 1.0, 6.5 * s, 1.1 * s, palette.accent_low);
+            }
+            c.draw_text(
+                label,
+                bx,
+                cur_y,
+                bw,
+                chip_h,
+                10.0 * s,
+                if active { TextWeight::SemiBold } else { TextWeight::Normal },
+                TextAlign::Center,
+                if active { palette.accent_low } else { palette.text_primary },
+            );
+            hits.push(FlyoutHitZone {
+                x: bx,
+                y: cur_y,
+                w: bw,
+                h: chip_h,
+                action: act,
+            });
+        }
+
+        // ── 底部快捷控制栏 ──
         c.draw_line(
             pad,
             div_y,
@@ -369,10 +543,7 @@ pub fn render_flyout(
 
         // 第一行：任务栏样式一键切换（现代胶囊 / 环内数字 / 迷你卡片）
         let row1_y = div_y + 8.0 * s;
-        let inner_w = wf - pad * 2.0;
-        let gap = 5.0 * s;
         let chip_w = (inner_w - gap * 2.0) / 3.0;
-        let chip_h = 24.0 * s;
         let style_btns = [
             ("现代胶囊", TaskbarStyle::Capsule, FlyoutAction::StyleCapsule),
             ("环内数字", TaskbarStyle::Ring, FlyoutAction::StyleRing),

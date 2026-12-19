@@ -129,6 +129,7 @@ fn scan_enumerator(enumerator: &str, out: &mut BTreeMap<String, DeviceInfo>) {
                     hidden: false,
                     recognition_enabled: true,
                     dpi: None,
+                    tws_battery: None,
                     note: "Windows 系统蓝牙电量".into(),
                     diagnostic: format!("DEVPKEY_Bluetooth_Battery={level}% ({enumerator})"),
                 });

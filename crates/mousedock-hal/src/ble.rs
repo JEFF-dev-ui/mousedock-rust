@@ -168,6 +168,7 @@ pub fn scan_paired_ble_batteries() -> Vec<DeviceInfo> {
                 hidden: false,
                 recognition_enabled: true,
                 dpi: None,
+                tws_battery: None,
                 note: if level.is_some() {
                     "BLE 标准电池服务".into()
                 } else {

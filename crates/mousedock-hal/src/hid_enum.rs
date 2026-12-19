@@ -347,6 +347,7 @@ pub fn enumerate_and_query_with_cache(
             hidden: false,
             recognition_enabled: true,
             dpi: None,
+            tws_battery: None,
             note,
             diagnostic,
         });
