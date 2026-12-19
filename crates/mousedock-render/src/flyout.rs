@@ -49,6 +49,8 @@ pub struct FlyoutRenderOptions {
     pub taskbar_bg_opacity: u8,
     pub hovered: Option<FlyoutAction>,
     pub charge_phase: f32,
+    pub refresh_spin_deg: f32,
+    pub refreshing: bool,
     pub current_dpi: Option<u32>,
     pub audio_volume: Option<u8>,
     pub audio_muted: bool,
@@ -197,9 +199,34 @@ pub fn render_flyout(
             };
             match act {
                 FlyoutAction::Refresh => {
-                    c.stroke_arc(cx, cy, 4.8 * s, 30.0, 290.0, 1.35 * s, ic);
-                    c.draw_line(cx + 2.5 * s, cy - 4.2 * s, cx + 4.8 * s, cy - 1.8 * s, 1.35 * s, ic);
-                    c.draw_line(cx + 4.8 * s, cy - 1.8 * s, cx + 2.0 * s, cy - 1.3 * s, 1.35 * s, ic);
+                    let r = 4.9 * s;
+                    let start_deg = 95.0 + opts.refresh_spin_deg;
+                    let sweep_deg = 275.0;
+                    let end_rad = (start_deg + sweep_deg).to_radians();
+                    c.stroke_arc(cx, cy, r, start_deg, sweep_deg, 1.45 * s, ic);
+                    // 精确绑定在圆弧末端并随旋转同步转动的顺时针 V 形箭头
+                    let ex = cx + r * end_rad.sin();
+                    let ey = cy - r * end_rad.cos();
+                    let tx = end_rad.cos();
+                    let ty = end_rad.sin();
+                    let nx = end_rad.sin();
+                    let ny = -end_rad.cos();
+                    c.draw_line(
+                        ex - 2.3 * s * tx + 1.5 * s * nx,
+                        ey - 2.3 * s * ty + 1.5 * s * ny,
+                        ex,
+                        ey,
+                        1.45 * s,
+                        ic,
+                    );
+                    c.draw_line(
+                        ex - 2.3 * s * tx - 1.7 * s * nx,
+                        ey - 2.3 * s * ty - 1.7 * s * ny,
+                        ex,
+                        ey,
+                        1.45 * s,
+                        ic,
+                    );
                 }
                 FlyoutAction::OpenSettings => {
                     c.stroke_circle(cx, cy, 4.1 * s, 1.3 * s, ic);
@@ -780,6 +807,73 @@ pub fn render_flyout(
             h: btn_h,
             action: FlyoutAction::ExitApp,
         });
+
+        // ── 顶层矢量悬停中文提示气泡（无额外 Win32 窗口、零内存开销）──
+        if let Some(hov_act) = opts.hovered {
+            let tip_info: Option<(&str, bool)> = match hov_act {
+                FlyoutAction::Refresh => Some((
+                    if opts.refreshing { "正在刷新…" } else { "刷新电量" },
+                    false,
+                )),
+                FlyoutAction::OpenSettings => Some(("打开设置", false)),
+                FlyoutAction::OpenMoreMenu => Some(("更多选项", false)),
+                FlyoutAction::ThemeDusk => Some(("暮色蓝紫", true)),
+                FlyoutAction::ThemeMint => Some(("深色薄荷", true)),
+                FlyoutAction::ThemeCloud => Some(("云雾浅色", true)),
+                FlyoutAction::ThemeFrost => Some(("冰雾磨砂", true)),
+                _ => None,
+            };
+            if let (Some((tip_text, place_above)), Some(zone)) = (
+                tip_info,
+                hits.iter().find(|z| z.action == hov_act).copied(),
+            ) {
+                let char_count = tip_text.chars().count() as f32;
+                let tip_w = (char_count * 11.0 + 16.0).max(56.0) * s;
+                let tip_h = 21.0 * s;
+                let anchor_cx = zone.x + zone.w * 0.5;
+                let tip_x = (anchor_cx - tip_w * 0.5).clamp(pad, (wf - pad - tip_w).max(pad));
+                let tip_y = if place_above {
+                    (zone.y - tip_h - 5.0 * s).max(4.0 * s)
+                } else {
+                    zone.y + zone.h + 4.0 * s
+                };
+
+                let (tip_bg, tip_bd, tip_fg) = if palette.is_light {
+                    (
+                        Color::rgba(24, 28, 38, 240),
+                        Color::rgba(255, 255, 255, 36),
+                        Color::rgb(248, 250, 252),
+                    )
+                } else {
+                    (
+                        Color::rgba(244, 247, 252, 244),
+                        Color::rgba(15, 23, 42, 42),
+                        Color::rgb(20, 24, 34),
+                    )
+                };
+                c.fill_round_rect(tip_x, tip_y, tip_w, tip_h, 6.5 * s, tip_bg);
+                c.stroke_round_rect(
+                    tip_x + 0.5,
+                    tip_y + 0.5,
+                    tip_w - 1.0,
+                    tip_h - 1.0,
+                    6.5 * s,
+                    1.0 * s,
+                    tip_bd,
+                );
+                c.draw_text(
+                    tip_text,
+                    tip_x,
+                    tip_y,
+                    tip_w,
+                    tip_h,
+                    10.2 * s,
+                    TextWeight::SemiBold,
+                    TextAlign::Center,
+                    tip_fg,
+                );
+            }
+        }
     })?;
 
     Ok((dib, hits))

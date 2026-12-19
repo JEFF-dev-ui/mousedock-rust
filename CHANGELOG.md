@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.0.0-alpha.6 (2026-12-19)
+
+### Highlights
+
+- **Flyout Refresh Spin Animation & Zero-Overhead Vector Hover Tooltips** (`flyout.rs`, `flyout_win.rs`):
+  - Reworked the refresh glyph with tangent-aligned arrowhead geometry and a smooth 0.62s Cubic Ease-Out 360° spin animation on click (timer stops automatically once settled for 0% idle CPU).
+  - Added crisp high-contrast hover tooltip pills directly inside the Flyout D2D canvas for header icon buttons (`刷新电量` / `正在刷新…` / `打开设置` / `更多选项`) and the 4 theme swatches, with zero extra Win32 windows or RAM overhead.
+
 ## v2.0.0-alpha.5 (2026-12-19)
 
 ### Highlights

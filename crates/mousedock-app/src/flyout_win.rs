@@ -30,6 +30,7 @@ const TIMER_FLYOUT_ANIM: usize = 3001;
 
 const OPEN_DURATION_SECS: f32 = 0.21;
 const CLOSE_DURATION_SECS: f32 = 0.14;
+const REFRESH_SPIN_SECS: f32 = 0.62;
 
 pub const FLY_ACT_REFRESH: usize = 1;
 pub const FLY_ACT_SETTINGS: usize = 2;
@@ -138,6 +139,7 @@ struct FlyoutState {
     phase: AnimPhase,
     phase_start: Instant,
     charge_phase: f32,
+    refresh_spin_start: Option<Instant>,
     last_tick: Instant,
     timer_active: bool,
 }
@@ -148,6 +150,16 @@ impl FlyoutState {
             .devices
             .iter()
             .any(|d| d.is_display_eligible() && d.charging)
+    }
+
+    fn refresh_spin_deg(&self) -> f32 {
+        let Some(start) = self.refresh_spin_start else {
+            return 0.0;
+        };
+        let t = (start.elapsed().as_secs_f32() / REFRESH_SPIN_SECS).clamp(0.0, 1.0);
+        // Cubic Ease-Out 平滑顺时针转满 360°
+        let eased = 1.0 - (1.0 - t).powi(3);
+        eased * 360.0
     }
 
     fn rebuild_dib(&mut self) {
@@ -169,6 +181,8 @@ impl FlyoutState {
             taskbar_bg_opacity: self.snap.settings.taskbar_bg_opacity,
             hovered: self.hovered,
             charge_phase: self.charge_phase,
+            refresh_spin_deg: self.refresh_spin_deg(),
+            refreshing: self.refresh_spin_start.is_some(),
             current_dpi: self.snap.current_dpi,
             audio_volume: self.snap.audio_volume,
             audio_muted: self.snap.audio_muted,
@@ -201,7 +215,8 @@ impl FlyoutState {
     }
 
     fn sync_timer(&mut self, hwnd: HWND) {
-        let need_timer = self.phase != AnimPhase::Idle || self.has_charging();
+        let need_timer =
+            self.phase != AnimPhase::Idle || self.has_charging() || self.refresh_spin_start.is_some();
         unsafe {
             if need_timer && !self.timer_active {
                 SetTimer(hwnd, TIMER_FLYOUT_ANIM, 16, None);
@@ -227,12 +242,20 @@ impl FlyoutState {
         let dt = (now - self.last_tick).as_secs_f32().clamp(0.0, 0.05);
         self.last_tick = now;
 
+        let mut need_redraw = false;
         if self.has_charging() {
             self.charge_phase = (self.charge_phase + dt * 0.65).fract();
-            if self.phase == AnimPhase::Idle {
-                self.rebuild_dib();
-                self.present_frame(hwnd, 0, 255);
+            need_redraw = true;
+        }
+        if let Some(start) = self.refresh_spin_start {
+            need_redraw = true;
+            if start.elapsed().as_secs_f32() >= REFRESH_SPIN_SECS {
+                self.refresh_spin_start = None;
             }
+        }
+        if need_redraw && self.phase == AnimPhase::Idle {
+            self.rebuild_dib();
+            self.present_frame(hwnd, 0, 255);
         }
 
         match self.phase {
@@ -330,6 +353,7 @@ pub fn open_flyout(
         phase: AnimPhase::Opening,
         phase_start: now,
         charge_phase: 0.0,
+        refresh_spin_start: None,
         last_tick: now,
         timer_active: false,
     });
@@ -458,6 +482,14 @@ unsafe extern "system" fn flyout_wnd_proc(
                     .find(|z| x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h)
                     .copied()
                 {
+                    if zone.action == FlyoutAction::Refresh {
+                        st.refresh_spin_start = Some(Instant::now());
+                        st.rebuild_dib();
+                        if st.phase == AnimPhase::Idle {
+                            st.present_frame(hwnd, 0, 255);
+                        }
+                        st.sync_timer(hwnd);
+                    }
                     if let Some(code) = encode_action(zone.action) {
                         let _ = PostMessageW(st.owner, WM_FLYOUT_ACTION, WPARAM(code), LPARAM(0));
                     }
