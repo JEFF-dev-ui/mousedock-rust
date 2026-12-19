@@ -18,18 +18,37 @@ struct CachedEntry {
 #[derive(Debug, Default)]
 pub struct BatteryCache {
     path: Option<PathBuf>,
+    fallback_path: Option<PathBuf>,
     entries: BTreeMap<String, CachedEntry>,
 }
 
 impl BatteryCache {
     pub fn load_from_dir(dir: &Path) -> Self {
         let path = dir.join("battery-cache-rust.json");
+        let fallback_path = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .map(|p| p.join("battery-cache-rust.json"))
+            .filter(|fb| fb != &path)
+            .or_else(|| {
+                std::env::var_os("LOCALAPPDATA")
+                    .map(PathBuf::from)
+                    .map(|p| p.join("MouseDock").join("battery-cache-rust.json"))
+                    .filter(|fb| fb != &path)
+            });
         let entries = fs::read_to_string(&path)
             .ok()
             .and_then(|s| serde_json::from_str::<BTreeMap<String, CachedEntry>>(&s).ok())
+            .or_else(|| {
+                fallback_path
+                    .as_ref()
+                    .and_then(|fb| fs::read_to_string(fb).ok())
+                    .and_then(|s| serde_json::from_str::<BTreeMap<String, CachedEntry>>(&s).ok())
+            })
             .unwrap_or_default();
         Self {
             path: Some(path),
+            fallback_path,
             entries,
         }
     }
@@ -108,11 +127,19 @@ impl BatteryCache {
         let Some(path) = &self.path else {
             return;
         };
+        let Ok(json) = serde_json::to_string_pretty(&self.entries) else {
+            return;
+        };
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        if let Ok(json) = serde_json::to_string_pretty(&self.entries) {
-            let _ = fs::write(path, json);
+        if fs::write(path, &json).is_err() {
+            if let Some(fb) = &self.fallback_path {
+                if let Some(parent) = fb.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(fb, &json);
+            }
         }
     }
 }

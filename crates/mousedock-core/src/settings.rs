@@ -12,6 +12,8 @@ use crate::model::{SurfaceMode, TaskbarAnchor, TaskbarMonitorMode, TaskbarStyle}
 #[serde(rename_all = "PascalCase", default)]
 pub struct AppSettings {
     pub version: u32,
+    /// 最近一次由 Rust 版成功落盘的时间戳（毫秒），用于在多路径/注册表兜底间自动选择最新一份设置。
+    pub saved_at_unix: u64,
     pub last_started_app_version: String,
     pub theme_id: String,
     pub surface_mode: String,
@@ -64,6 +66,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             version: 9,
+            saved_at_unix: 0,
             last_started_app_version: String::new(),
             theme_id: "dusk".to_string(),
             surface_mode: "taskbar".to_string(),
@@ -144,13 +147,19 @@ impl AppSettings {
         self.refresh_seconds.clamp(10, 300) as u64
     }
 
-    /// 从 JSON 反序列化并执行一次性版本迁移：
+    /// 从 JSON 反序列化并执行容错与一次性版本迁移：
+    /// - 自动剥离顶层值为 `null` 的字段（兼容原版 C# 输出的 `"LowBatteryColor": null` / `"ChargingColor": null` 等，
+    ///   避免 `serde_json` 因显式 `null` 拒绝反序列化而退回出厂默认配置）；
     /// - v7/v8 -> v9 将旧默认 "ring" 升级为带完整点击范围的 "capsule"；
     /// - 清理旧版 C# 不兼容格式的 SelectedDeviceIds（如 `instance-*` / `ble-*`），
     ///   避免老用户升级后所有已识别设备被过滤掉而任务栏只显示 `—`；
     /// - 用户在 v9 下手动选择的样式与设备筛选将被持久化保留，不再覆盖。
     pub fn from_json_str(text: &str) -> Result<Self, serde_json::Error> {
-        let mut parsed: Self = serde_json::from_str(text)?;
+        let mut raw: serde_json::Value = serde_json::from_str(text)?;
+        if let Some(obj) = raw.as_object_mut() {
+            obj.retain(|_, v| !v.is_null());
+        }
+        let mut parsed: Self = serde_json::from_value(raw)?;
         if parsed.version < 9 {
             if parsed.taskbar_style.eq_ignore_ascii_case("ring")
                 || parsed.taskbar_style.trim().is_empty()
@@ -164,6 +173,150 @@ impl AppSettings {
             parsed.version = 9;
         }
         Ok(parsed)
+    }
+}
+
+#[cfg(windows)]
+mod hkcu_backup {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    const HKEY_CURRENT_USER: isize = -2147483647; // 0x80000001u32 as isize
+    const KEY_READ: u32 = 0x20019;
+    const KEY_SET_VALUE: u32 = 0x0002;
+    const REG_SZ: u32 = 1;
+    const SUBKEY: &str = r"Software\MouseDock";
+    const VALUE_NAME: &str = "SettingsJson";
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegCreateKeyExW(
+            hkey: isize,
+            subkey: *const u16,
+            reserved: u32,
+            class: *const u16,
+            options: u32,
+            sam: u32,
+            security: *const u8,
+            result: *mut isize,
+            disposition: *mut u32,
+        ) -> i32;
+        fn RegOpenKeyExW(
+            hkey: isize,
+            subkey: *const u16,
+            options: u32,
+            sam: u32,
+            result: *mut isize,
+        ) -> i32;
+        fn RegSetValueExW(
+            hkey: isize,
+            value_name: *const u16,
+            reserved: u32,
+            kind: u32,
+            data: *const u8,
+            cb_data: u32,
+        ) -> i32;
+        fn RegQueryValueExW(
+            hkey: isize,
+            value_name: *const u16,
+            reserved: *mut u32,
+            kind: *mut u32,
+            data: *mut u8,
+            cb_data: *mut u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: isize) -> i32;
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    }
+
+    pub fn write_json(json: &str) -> Result<(), String> {
+        let sub_w = wide(SUBKEY);
+        let val_w = wide(VALUE_NAME);
+        let data_w = wide(json);
+        let mut hkey: isize = 0;
+        unsafe {
+            let rc = RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                sub_w.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_SET_VALUE,
+                std::ptr::null(),
+                &mut hkey,
+                std::ptr::null_mut(),
+            );
+            if rc != 0 {
+                return Err(format!("打开用户注册表失败 (code {rc})"));
+            }
+            let cb = (data_w.len() * std::mem::size_of::<u16>()) as u32;
+            let rc2 = RegSetValueExW(
+                hkey,
+                val_w.as_ptr(),
+                0,
+                REG_SZ,
+                data_w.as_ptr() as *const u8,
+                cb,
+            );
+            let _ = RegCloseKey(hkey);
+            if rc2 != 0 {
+                return Err(format!("写入用户注册表失败 (code {rc2})"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read_json() -> Option<String> {
+        let sub_w = wide(SUBKEY);
+        let val_w = wide(VALUE_NAME);
+        let mut hkey: isize = 0;
+        unsafe {
+            if RegOpenKeyExW(HKEY_CURRENT_USER, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+                return None;
+            }
+            let mut kind = 0u32;
+            let mut cb = 0u32;
+            let rc = RegQueryValueExW(
+                hkey,
+                val_w.as_ptr(),
+                std::ptr::null_mut(),
+                &mut kind,
+                std::ptr::null_mut(),
+                &mut cb,
+            );
+            if rc != 0 || kind != REG_SZ || cb < 2 || cb > 512 * 1024 {
+                let _ = RegCloseKey(hkey);
+                return None;
+            }
+            let mut buf = vec![0u16; (cb as usize + 1) / 2];
+            let mut cb2 = (buf.len() * 2) as u32;
+            let rc2 = RegQueryValueExW(
+                hkey,
+                val_w.as_ptr(),
+                std::ptr::null_mut(),
+                &mut kind,
+                buf.as_mut_ptr() as *mut u8,
+                &mut cb2,
+            );
+            let _ = RegCloseKey(hkey);
+            if rc2 != 0 {
+                return None;
+            }
+            let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            String::from_utf16(&buf[..n]).ok()
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod hkcu_backup {
+    pub fn write_json(_json: &str) -> Result<(), String> {
+        Err("non-windows".into())
+    }
+    pub fn read_json() -> Option<String> {
+        None
     }
 }
 
@@ -221,44 +374,128 @@ impl SettingsStore {
         self.portable_test
     }
 
-    pub fn load(&self) -> (AppSettings, bool) {
-        let path = self.file_path();
-        if let Ok(text) = fs::read_to_string(&path) {
-            if let Ok(parsed) = AppSettings::from_json_str(&text) {
-                return (parsed, true);
+    fn fallback_file_paths(&self) -> Vec<PathBuf> {
+        if self.portable_test {
+            return Vec::new();
+        }
+        let mut list = Vec::new();
+        // 优先尝试程序所在目录（例如 D 盘目录通常不被安全软件的 C:\Users\AppData 规则拦截）
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                list.push(parent.join("mousedock-settings.json"));
             }
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            list.push(local.join("MouseDock").join("settings-rust.json"));
+        }
+        list
+    }
+
+    pub fn load(&self) -> (AppSettings, bool) {
+        let mut candidates: Vec<(u64, u8, AppSettings)> = Vec::new();
+
+        // 优先级权重（saved_at_unix 相同时）：主文件 3 > LocalAppData/同级 2 > 注册表 1
+        if let Ok(text) = fs::read_to_string(self.file_path()) {
+            if let Ok(parsed) = AppSettings::from_json_str(&text) {
+                candidates.push((parsed.saved_at_unix, 3, parsed));
+            }
+        }
+        for fb in self.fallback_file_paths() {
+            if let Ok(text) = fs::read_to_string(&fb) {
+                if let Ok(parsed) = AppSettings::from_json_str(&text) {
+                    candidates.push((parsed.saved_at_unix, 2, parsed));
+                }
+            }
+        }
+        if !self.portable_test {
+            if let Some(text) = hkcu_backup::read_json() {
+                if let Ok(parsed) = AppSettings::from_json_str(&text) {
+                    candidates.push((parsed.saved_at_unix, 1, parsed));
+                }
+            }
+        }
+
+        if let Some((_, _, best)) = candidates
+            .into_iter()
+            .max_by_key(|(ts, prio, _)| (*ts, *prio))
+        {
+            return (best, true);
         }
         (AppSettings::default(), false)
     }
 
-    /// 原子写盘（优先临时文件 + rename；若安全软件拦截 `.tmp` 创建则自动回退直接覆写 `settings.json`）。
-    pub fn try_save(&self, settings: &AppSettings) -> Result<(), String> {
-        fs::create_dir_all(&self.dir).map_err(|e| format!("创建配置目录失败: {e}"))?;
-        let path = self.file_path();
-        let tmp = self.dir.join(format!(
-            "settings.{}.{}.tmp",
+    fn write_json_file(path: &Path, json: &str) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
+        }
+        let tmp = path.with_extension(format!(
+            "{}.{}.tmp",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ));
-        let json =
-            serde_json::to_string_pretty(settings).map_err(|e| format!("序列化配置失败: {e}"))?;
-        if let Err(tmp_err) = fs::write(&tmp, &json) {
-            // 部分环境/防护软件会禁止未签名程序新建 .tmp 文件，自动尝试直接覆写既有 settings.json
-            return fs::write(&path, &json)
-                .map_err(|direct_err| format!("写入配置失败: {tmp_err} / 直接写入亦失败: {direct_err}"));
+        if let Err(tmp_err) = fs::write(&tmp, json) {
+            return fs::write(path, json).map_err(|direct_err| {
+                format!("写入配置失败: {tmp_err} / 直接写入亦失败: {direct_err}")
+            });
         }
-        if let Err(err) = fs::rename(&tmp, &path) {
-            let _ = fs::remove_file(&path);
-            if let Err(err2) = fs::rename(&tmp, &path) {
+        if let Err(err) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(path);
+            if let Err(err2) = fs::rename(&tmp, path) {
                 let _ = fs::remove_file(&tmp);
-                return fs::write(&path, &json)
-                    .map_err(|direct_err| format!("替换配置文件失败: {err} / {err2} / {direct_err}"));
+                return fs::write(path, json).map_err(|direct_err| {
+                    format!("替换配置文件失败: {err} / {err2} / {direct_err}")
+                });
             }
         }
         Ok(())
+    }
+
+    /// 多级防丢持久化：
+    /// 1. 优先写主配置 `%APPDATA%\MouseDock\settings.json`；
+    /// 2. 若安全软件（如 360 主动防御）拦截 `AppData\Roaming` 写入（os error 5），自动回退至
+    ///    `%LOCALAPPDATA%\MouseDock\settings-rust.json` 与程序同级文件；
+    /// 3. 非便携模式下同时镜像保存一份到当前用户注册表 `HKCU\Software\MouseDock\SettingsJson`，
+    ///    保证无论 EXE 更新或更换位置，所有用户设置 100% 永不丢失。
+    pub fn try_save(&self, settings: &AppSettings) -> Result<(), String> {
+        let mut stamped = settings.clone();
+        stamped.saved_at_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(1)
+            .max(1);
+        let json = serde_json::to_string_pretty(&stamped)
+            .map_err(|e| format!("序列化配置失败: {e}"))?;
+
+        let mut any_ok = false;
+        let mut last_err = String::new();
+
+        match Self::write_json_file(&self.file_path(), &json) {
+            Ok(()) => any_ok = true,
+            Err(e) => {
+                last_err = e;
+                for fb in self.fallback_file_paths() {
+                    if Self::write_json_file(&fb, &json).is_ok() {
+                        any_ok = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if !self.portable_test {
+            if hkcu_backup::write_json(&json).is_ok() {
+                any_ok = true;
+            }
+        }
+
+        if any_ok {
+            Ok(())
+        } else {
+            Err(last_err)
+        }
     }
 }
 
@@ -306,5 +543,48 @@ mod tests {
             AppSettings::from_json_str(r#"{ "Version": 9, "TaskbarStyle": "ring" }"#).unwrap();
         assert_eq!(v9_loaded.version, 9);
         assert_eq!(v9_loaded.resolved_taskbar_style(), TaskbarStyle::Ring);
+    }
+
+    #[test]
+    fn loads_legacy_csharp_settings_with_explicit_null_colors_and_fields() {
+        let real_legacy = r#"{
+            "Version": 7,
+            "ThemeId": "pine",
+            "LowBatteryColor": null,
+            "ChargingColor": null,
+            "TaskbarTextColor": null,
+            "TaskbarStyle": "ring",
+            "LowBatteryWarn": 10,
+            "AlwaysOnTop": true
+        }"#;
+        let parsed = AppSettings::from_json_str(real_legacy).unwrap();
+        assert_eq!(parsed.theme_id, "pine");
+        assert_eq!(parsed.low_battery_warn, 10);
+        assert!(parsed.low_battery_color.is_empty());
+        assert!(parsed.charging_color.is_empty());
+        assert!(parsed.always_on_top);
+    }
+
+    #[test]
+    fn portable_store_round_trip_persists_changes() {
+        let base = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!("mousedock-settings-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = SettingsStore::from_dir(dir.clone(), true);
+        let mut s = AppSettings::default();
+        s.theme_id = "cloud".into();
+        s.taskbar_bg_opacity = 25;
+        s.taskbar_item_gap = -4;
+        store.try_save(&s).unwrap();
+        let (loaded, found) = store.load();
+        assert!(found);
+        assert_eq!(loaded.theme_id, "cloud");
+        assert_eq!(loaded.taskbar_bg_opacity, 25);
+        assert_eq!(loaded.taskbar_item_gap, -4);
+        assert!(loaded.saved_at_unix > 0);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

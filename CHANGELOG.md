@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.0.0-alpha.8 (2026-12-19)
+
+### Bug Fixes
+
+- **Fix Settings Resetting After Updates & Antivirus `AppData\Roaming` Blocking** (`settings.rs`, `cache.rs`):
+  - Fixed `AppSettings::from_json_str` silently falling back to defaults when legacy C# `settings.json` contained explicit JSON `null` fields (such as `"LowBatteryColor": null`, `"ChargingColor": null`); all top-level `null` entries are now stripped before deserialization.
+  - Added resilient multi-tier persistence for settings (`%APPDATA%` -> `%LOCALAPPDATA%` / app-dir fallback + `HKCU\Software\MouseDock\SettingsJson` registry mirror stamped with `SavedAtUnix`) so settings always survive updates even when security software (e.g. 360 Active Defense) blocks new binaries from writing to `AppData\Roaming` (`os error 5`). Added `%LOCALAPPDATA%` fallback for `BatteryCache` as well.
+
 ## v2.0.0-alpha.7 (2026-12-19)
 
 ### Bug Fixes
